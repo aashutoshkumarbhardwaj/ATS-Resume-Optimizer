@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" fill="none">
+  <defs>
+    <!-- Background Deep Cosmic Mesh -->
+    <linearGradient id="bgCanvas" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0D14"/>
+      <stop offset="45%" stop-color="#121320"/>
+      <stop offset="100%" stop-color="#0A0B12"/>
+    </linearGradient>
+
+    <!-- Radial Glows -->
+    <radialGradient id="bannerGlowLeft" cx="18%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#D97757" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0B0D14" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="bannerGlowRight" cx="85%" cy="30%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="60%" stop-color="#8B5CF6" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0B0D14" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Emblem Star Gradient -->
+    <linearGradient id="coverStarGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF8A65"/>
+      <stop offset="28%" stop-color="#D97757"/>
+      <stop offset="72%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <!-- Orbital Gradient -->
+    <linearGradient id="coverOrbitGradient" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97757"/>
+      <stop offset="50%" stop-color="#A855F7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <!-- Typography Gradient -->
+    <linearGradient id="titleGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="60%" stop-color="#F3F4F6"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+
+    <linearGradient id="accentGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF8A65"/>
+      <stop offset="45%" stop-color="#D97757"/>
+      <stop offset="80%" stop-color="#C084FC"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <!-- Glass Card Border -->
+    <linearGradient id="glassBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="50%" stop-color="#8B5CF6" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <filter id="bloom" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1200" height="480" fill="url(#bgCanvas)"/>
+  <rect width="1200" height="480" fill="url(#bannerGlowLeft)"/>
+  <rect width="1200" height="480" fill="url(#bannerGlowRight)"/>
+
+  <!-- Subtle Perspective Grid Pattern -->
+  <g opacity="0.05" stroke="#FFFFFF" stroke-width="1">
+    <line x1="0" y1="80" x2="1200" y2="80"/>
+    <line x1="0" y1="160" x2="1200" y2="160"/>
+    <line x1="0" y1="240" x2="1200" y2="240"/>
+    <line x1="0" y1="320" x2="1200" y2="320"/>
+    <line x1="0" y1="400" x2="1200" y2="400"/>
+    <line x1="200" y1="0" x2="200" y2="480"/>
+    <line x1="400" y1="0" x2="400" y2="480"/>
+    <line x1="600" y1="0" x2="600" y2="480"/>
+    <line x1="800" y1="0" x2="800" y2="480"/>
+    <line x1="1000" y1="0" x2="1000" y2="480"/>
+  </g>
+
+  <!-- LEFT EMBLEM ICON HERO -->
+  <g transform="translate(190, 240)">
+    <!-- Ambient Behind Emblem -->
+    <circle cx="0" cy="0" r="140" fill="#8B5CF6" fill-opacity="0.22" filter="url(#bloom)"/>
+
+    <!-- Orbital Ring -->
+    <g transform="rotate(-28)" filter="url(#bloom)">
+      <ellipse cx="0" cy="0" rx="145" ry="56" fill="none" stroke="url(#coverOrbitGradient)" stroke-width="6.5" stroke-dasharray="14 10 240 12"/>
+      <ellipse cx="0" cy="0" rx="120" ry="44" fill="none" stroke="#38BDF8" stroke-opacity="0.4" stroke-width="2" stroke-dasharray="6 6"/>
+      <circle cx="130" cy="-14" r="8" fill="#38BDF8"/>
+      <circle cx="-134" cy="18" r="6" fill="#FF8A65"/>
+    </g>
+
+    <!-- Starburst -->
+    <g filter="url(#bloom)">
+      <path d="M0 -125 C0 -42 24 -18 107 0 C24 18 0 42 0 125 C0 42 -24 18 -107 0 C-24 -18 0 -42 0 -125 Z" 
+            fill="url(#coverStarGradient)"/>
+      <path d="M0 -85 C0 -28 16 -12 72 0 C16 12 0 28 0 85 C0 28 -16 12 -72 0 C-16 -12 0 -28 0 -85 Z" 
+            fill="#FFFFFF" 
+            opacity="0.32"/>
+      <path d="M0 -34 C0 -10 6 -4 28 0 C6 4 0 10 0 34 C0 10 -6 4 -28 0 C-6 -4 0 -10 0 -34 Z" 
+            fill="#FFFFFF" 
+            opacity="0.95"/>
+      <circle cx="0" cy="0" r="12" fill="#FFFFFF"/>
+    </g>
+
+    <!-- Front Orbit Arc -->
+    <g transform="rotate(-28)">
+      <path d="M -90 28 A 145 56 0 0 0 115 0" 
+            fill="none" 
+            stroke="url(#coverOrbitGradient)" 
+            stroke-width="7" 
+            stroke-linecap="round"/>
+    </g>
+  </g>
+
+  <!-- RIGHT BRAND TYPOGRAPHY & VALUE PROPOSITION -->
+  <g transform="translate(420, 150)">
+    <!-- Pill Tag -->
+    <rect x="0" y="0" width="232" height="32" rx="16" fill="rgba(217, 119, 87, 0.12)" stroke="rgba(217, 119, 87, 0.35)" stroke-width="1.2"/>
+    <circle cx="16" cy="16" r="4.5" fill="#D97757"/>
+    <text x="32" y="21" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="600" fill="#FF8A65" letter-spacing="1.2">AUTONOMOUS AGENT 2.0</text>
+
+    <!-- Main Title -->
+    <text x="0" y="90" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif" font-size="58" font-weight="800" fill="url(#titleGradient)" letter-spacing="-1.5">
+      Job Orbit
+    </text>
+
+    <!-- Gradient Subtitle -->
+    <text x="0" y="132" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="600" fill="url(#accentGradient)" letter-spacing="-0.3">
+      ATS Resume Optimizer &amp; Autonomous Auto-Apply
+    </text>
+
+    <!-- Descriptive text -->
+    <text x="0" y="172" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="400" fill="#94A3B8" letter-spacing="0.2">
+      Closed-loop browser AI that navigates job portals, fills multi-step forms, and lands interviews.
+    </text>
+
+    <!-- Feature Pills -->
+    <g transform="translate(0, 206)">
+      <!-- Pill 1: Claude & Google Inspired -->
+      <rect x="0" y="0" width="168" height="34" rx="8" fill="rgba(255, 255, 255, 0.05)" stroke="url(#glassBorder)" stroke-width="1"/>
+      <text x="14" y="22" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#E2E8F0">✨ Closed-Loop V2</text>
+
+      <!-- Pill 2: 1-Click Easy Apply -->
+      <rect x="180" y="0" width="166" height="34" rx="8" fill="rgba(255, 255, 255, 0.05)" stroke="url(#glassBorder)" stroke-width="1"/>
+      <text x="194" y="22" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#E2E8F0">⚡ 1-Click Autopilot</text>
+
+      <!-- Pill 3: ATS Smart Matching -->
+      <rect x="358" y="0" width="186" height="34" rx="8" fill="rgba(255, 255, 255, 0.05)" stroke="url(#glassBorder)" stroke-width="1"/>
+      <text x="372" y="22" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#E2E8F0">🎯 Intelligent Form Match</text>
+    </g>
+  </g>
+</svg>

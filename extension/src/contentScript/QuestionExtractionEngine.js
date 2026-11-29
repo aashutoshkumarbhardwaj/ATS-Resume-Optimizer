@@ -268,6 +268,72 @@ class QuestionExtractionEngine {
     }
 
     /**
+     * Extract the discrete option label for a radio button or checkbox item
+     * (e.g. "Yes", "No", "Male", "Female"), avoiding the enclosing question title.
+     */
+    extractOptionLabel(input) {
+        if (!input) return '';
+
+        // 1. Explicit <label for="id">
+        if (input.id) {
+            const root = typeof input.getRootNode === 'function' ? input.getRootNode() : null;
+            const searchRoot = (root && typeof root.querySelector === 'function') ? root : document;
+            const labelEl = searchRoot.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+            if (labelEl) {
+                const clone = labelEl.cloneNode(true);
+                const reqs = clone.querySelectorAll('.asterisk, .required, [title="required"]');
+                reqs.forEach(r => r.remove());
+                const text = clone.textContent.trim();
+                if (text && text.length < 150) return text;
+            }
+        }
+
+        // 2. Immediate parent or enclosing <label>
+        const parentLabel = input.closest('label');
+        if (parentLabel) {
+            const clone = parentLabel.cloneNode(true);
+            const nestedInput = clone.querySelector('input');
+            if (nestedInput) nestedInput.remove();
+            const text = clone.textContent.trim();
+            if (text && text.length < 150) return text;
+        }
+
+        // 3. Sibling label or span/div text (e.g. SmartRecruiters .c-radio__text, .c-radio__label, or adjacent span)
+        const parent = input.parentElement;
+        if (parent) {
+            const siblingLabel = parent.querySelector('label, .c-radio__text, .c-radio__label, .radio-label, .custom-control-label, [class*="label" i], [class*="text" i]');
+            if (siblingLabel && siblingLabel !== input && !siblingLabel.contains(input)) {
+                const text = siblingLabel.textContent.trim();
+                if (text && text.length < 150) return text;
+            }
+        }
+
+        // 4. Next immediate sibling element or text node
+        let next = input.nextSibling;
+        while (next) {
+            if (next.nodeType === Node.TEXT_NODE) {
+                const t = next.textContent.trim();
+                if (t && t.length < 100) return t;
+            } else if (next.nodeType === Node.ELEMENT_NODE) {
+                const t = next.textContent.trim();
+                if (t && t.length < 150) return t;
+                break;
+            }
+            next = next.nextSibling;
+        }
+
+        // 5. Value or aria-label
+        const ariaLabel = input.getAttribute('aria-label');
+        if (ariaLabel && ariaLabel.trim().length < 100) return ariaLabel.trim();
+
+        if (input.value && !/^(?:on|off|true|false)$/i.test(input.value)) {
+            return input.value.trim();
+        }
+
+        return input.value || '';
+    }
+
+    /**
      * Find nearest label text based on 2D visual layout (above or to the left)
      * Inspired by vision-grounded web agents (Claude in Chrome / browser-use).
      */
@@ -420,7 +486,15 @@ class QuestionExtractionEngine {
             // Keep elements that are either visible or standard inputs
             if (el.type === 'hidden') return false;
             const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 100, height: 20 };
-            if (rect.width === 0 && rect.height === 0 && el.offsetParent === null) return false;
+            if (rect.width === 0 && rect.height === 0 && el.offsetParent === null) {
+                // If it's a styled radio or checkbox, check if its parent or label has visual dimensions
+                if (el.type === 'radio' || el.type === 'checkbox') {
+                    const parent = el.parentElement;
+                    const pRect = parent && parent.getBoundingClientRect ? parent.getBoundingClientRect() : null;
+                    if (pRect && (pRect.width > 0 || pRect.height > 0)) return true;
+                }
+                return false;
+            }
             return true;
         });
 
@@ -460,7 +534,7 @@ class QuestionExtractionEngine {
                 } else if (el.type === 'radio' && el.name) {
                     const group = document.querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name)}"]`);
                     options = Array.from(group).map(r => {
-                        const rLabel = this.extractQuestionText(r) || r.value;
+                        const rLabel = this.extractOptionLabel(r) || r.value;
                         return { value: r.value, label: rLabel };
                     });
                 }

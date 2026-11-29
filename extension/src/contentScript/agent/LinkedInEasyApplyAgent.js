@@ -145,12 +145,22 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         return null;
     }
 
+    hasJobSearchFeed() {
+        return Boolean(
+            document.querySelector('.jobs-search-results-list, .scaffold-layout__list, .jobs-search__results-list')
+        );
+    }
+
     findEasyApplyButton() {
         const candidates = this.queryAllDeep(
             '.jobs-apply-button, button[aria-label*="Easy Apply" i], button.jobs-apply-button--top-card, [data-view-name*="apply"] button, [data-view-name*="apply"] a, a[aria-label*="Easy Apply" i], button[data-control-name="jobdetails_topcard_easy_apply"], .jobs-s-apply button, a[href*="easy-apply"]'
         );
         for (const btn of candidates) {
             if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+            // Exclude anything in footer, navigation, or headers
+            if (btn.closest?.('footer, .global-footer, .global-footer-compact, #compactfooter-current-year, [role="contentinfo"], nav, header')) {
+                continue;
+            }
             if (typeof btn.getBoundingClientRect === 'function') {
                 const r = btn.getBoundingClientRect();
                 if (r.width === 0 && r.height === 0) continue;
@@ -164,31 +174,53 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
     }
 
     scanJobCards() {
+        // Strictly target genuine job search result cards
+        // Never query generic div[role="listitem"] at document root to avoid footer links
         let cards = this.queryAllDeep(
-            '.job-card-container, .jobs-search-results__list-item, li.scaffold-layout__list-item, [data-occludable-job-id], [data-job-id], [data-view-name="job-card"], [data-view-name="job-search-card"], div[role="listitem"]'
+            '.jobs-search-results-list .job-card-container, .jobs-search-results-list li.scaffold-layout__list-item, .jobs-search-results__list-item, [data-occludable-job-id], [data-view-name="job-card"], [data-view-name="job-search-card"]'
         );
         if (cards.length === 0) {
-            const jobLinks = this.queryAllDeep('a[href*="/jobs/view/"], a[href*="currentJobId="]');
-            cards = jobLinks.map((a) => a.closest?.('li, [role="listitem"], div[data-job-id], div[class*="card"]') || a).filter(Boolean);
+            const feedContainer = document.querySelector('.jobs-search-results-list, .scaffold-layout__list, .jobs-search__results-list');
+            if (feedContainer) {
+                cards = Array.from(feedContainer.querySelectorAll('li, div[class*="card"]')).filter(el => {
+                    return el.querySelector('a[href*="/jobs/view/"], a[href*="currentJobId="]');
+                });
+            }
         }
         const seen = new Set();
         const unique = [];
         for (const card of cards) {
             if (seen.has(card)) continue;
             seen.add(card);
-            const linkEl = card.querySelector?.('a[href*="/jobs/view/"], a[href*="currentJobId="]');
-            const linkHref = linkEl?.getAttribute?.('href') || card.getAttribute?.('href') || '';
-            const hrefId = linkHref.match(/\/jobs\/view\/(\d+)/)?.[1] || linkHref.match(/currentJobId=(\d+)/)?.[1] || '';
-            const jobId =
-                card.getAttribute?.('data-job-id') ||
-                card.getAttribute?.('data-occludable-job-id') ||
-                card.querySelector?.('[data-job-id]')?.getAttribute?.('data-job-id') ||
-                hrefId ||
-                (card.textContent || card.innerText || '').trim().slice(0, 60);
-            if (!jobId || this.processedJobIds.has(jobId)) continue;
+
+            // Strictly exclude any element inside footer, nav, header, or contentinfo
+            if (card.closest?.('footer, .global-footer, .global-footer-compact, #compactfooter-current-year, [role="contentinfo"], nav, header, aside')) {
+                continue;
+            }
 
             const text = (card.textContent || card.innerText || '').toLowerCase().trim();
             if (!text || text.length < 5) continue;
+
+            // Reject footer/help links
+            if (/questions\?|visit our help center|manage your account|recommendation transparency|select language|privacy & terms|cookie policy|help center/i.test(text)) {
+                continue;
+            }
+
+            const linkEl = card.querySelector?.('a[href*="/jobs/view/"], a[href*="currentJobId="]');
+            const linkHref = linkEl?.getAttribute?.('href') || card.getAttribute?.('href') || '';
+            const hrefId = linkHref.match(/\/jobs\/view\/(\d+)/)?.[1] || linkHref.match(/currentJobId=(\d+)/)?.[1] || '';
+            const rawJobId =
+                card.getAttribute?.('data-job-id') ||
+                card.getAttribute?.('data-occludable-job-id') ||
+                card.querySelector?.('[data-job-id]')?.getAttribute?.('data-job-id') ||
+                hrefId;
+
+            // Must have a valid job identifier attribute or href - never fall back to card prose/text!
+            if (!rawJobId) continue;
+            const jobId = String(rawJobId).trim();
+            if (!jobId || jobId.length > 80 || /\s{2,}|help|question|privacy|cookie|terms/i.test(jobId)) continue;
+            if (this.processedJobIds.has(jobId)) continue;
+
             if (/\bapplied\b/.test(text) || text.includes('no longer accepting')) {
                 this.processedJobIds.add(jobId);
                 this.skippedCount++;
@@ -639,7 +671,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         if (typeof options.unfollowCompany === 'boolean') this.unfollowCompany = options.unfollowCompany;
         if (typeof options.autoSubmit === 'boolean') this.autoSubmit = options.autoSubmit;
 
-        this.emitProgress('Scanning LinkedIn jobs...');
+        this.emitProgress('Starting LinkedIn Easy Apply...');
 
         // 1. Direct Execution: Check if Easy Apply Modal is ALREADY open
         if (this.findEasyApplyModal()) {
@@ -658,7 +690,50 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             return { applied: this.appliedCount, skipped: this.skippedCount, failed: this.failedCount, status: res.status };
         }
 
-        // 2. Loop across Job Cards or Single Job View
+        // 2. Priority Action: Check if an Easy Apply Button is ALREADY visible on the current job view!
+        // When viewing a job (e.g. /jobs/view/... or selected in main pane), apply to it FIRST before anything else!
+        const isSingleJobView = (typeof window !== 'undefined' && window.location?.href?.includes('/jobs/view/')) || !this.hasJobSearchFeed();
+        const currentEasyApplyBtn = this.findEasyApplyButton();
+
+        if (currentEasyApplyBtn) {
+            this.emitProgress('Applying to current LinkedIn job...');
+            if (orch.cursor) await orch.cursor.moveTo(currentEasyApplyBtn);
+            await orch.trustedClick(currentEasyApplyBtn);
+            if (typeof currentEasyApplyBtn.click === 'function') currentEasyApplyBtn.click();
+            await this.humanDelay(800, 1400);
+
+            const res = await this.processEasyApplyModal({ platform: 'LinkedIn Easy Apply' });
+            if (res.status === 'submitted') {
+                this.appliedCount++;
+                orch.stats.filled++;
+                this.emitProgress(`Applied to job! (${this.appliedCount} applied)`);
+            } else if (res.status === 'ready_for_review') {
+                this.emitProgress('Paused at Submit for your review.');
+                return { applied: this.appliedCount, skipped: this.skippedCount, failed: this.failedCount, status: 'ready_for_review' };
+            } else {
+                this.failedCount++;
+                this.emitProgress(`Modal finished with status: ${res.status}`);
+            }
+
+            // On a single job view, terminate immediately without scanning or scrolling to footer
+            if (isSingleJobView || this.appliedCount >= this.maxApplications) {
+                this.emitProgress(`Done: ${this.appliedCount} applied, ${this.skippedCount} skipped, ${this.failedCount} failed.`);
+                return {
+                    applied: this.appliedCount,
+                    skipped: this.skippedCount,
+                    failed: this.failedCount
+                };
+            }
+        } else if (isSingleJobView) {
+            this.emitProgress('No Easy Apply button found on this job view (or already applied).');
+            return {
+                applied: this.appliedCount,
+                skipped: this.skippedCount,
+                failed: this.failedCount
+            };
+        }
+
+        // 3. Multi-Card Feed Loop (Only when a job feed exists)
         while (orch.isRunning && this.appliedCount < this.maxApplications) {
             if (this.detectSecurityChallenge()) {
                 this.emitProgress('Paused: Security challenge or Easy Apply limit detected.');
@@ -671,31 +746,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 cards = this.scanJobCards();
             }
 
-            // Case A: Single Job View (/jobs/view/...) or Selected Job Pane
             if (cards.length === 0) {
-                const directEasyApply = this.findEasyApplyButton();
-                if (directEasyApply) {
-                    this.emitProgress('Applying to current LinkedIn job...');
-                    if (orch.cursor) await orch.cursor.moveTo(directEasyApply);
-                    await orch.trustedClick(directEasyApply);
-                    if (typeof directEasyApply.click === 'function') directEasyApply.click();
-                    await this.humanDelay(800, 1400);
-
-                    const res = await this.processEasyApplyModal({ platform: 'LinkedIn Easy Apply' });
-                    if (res.status === 'submitted') {
-                        this.appliedCount++;
-                        orch.stats.filled++;
-                        this.emitProgress(`Applied to job! (${this.appliedCount} applied)`);
-                    } else if (res.status === 'ready_for_review') {
-                        this.emitProgress('Paused at Submit for your review.');
-                        return { applied: this.appliedCount, skipped: this.skippedCount, failed: this.failedCount, status: 'ready_for_review' };
-                    } else {
-                        this.failedCount++;
-                        this.emitProgress(`Modal finished with status: ${res.status}`);
-                    }
-                    break;
-                }
-
                 // Check pagination
                 const nextPageBtn = this.queryAllDeep('button[aria-label="View next page"], button.artdeco-pagination__button--next')[0];
                 if (nextPageBtn && !nextPageBtn.disabled) {
@@ -710,7 +761,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 break;
             }
 
-            // Case B: Multi-Card Job Feed
+            // Multi-Card Job Feed processing
             for (const { element: card, jobId } of cards) {
                 if (!orch.isRunning || this.appliedCount >= this.maxApplications) break;
                 if (this.detectSecurityChallenge()) break;
@@ -719,8 +770,10 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 const clickTarget =
                     card.querySelector?.('a.job-card-container__link, a.job-card-list__title--link, a[href*="/jobs/view/"], a[href*="currentJobId="]') ||
                     card;
+
+                // Keep scrolling strictly nearest within list container to prevent scrolling to page footer
                 if (typeof card.scrollIntoView === 'function') {
-                    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 }
                 if (orch.cursor) await orch.cursor.moveTo(clickTarget);
                 await orch.trustedClick(clickTarget);
@@ -759,10 +812,10 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 await this.humanDelay(1200, 2000);
             }
 
-            // Trigger LinkedIn lazy-loading by scrolling the list container
+            // Trigger LinkedIn lazy-loading by scrolling ONLY the search list container
             const listContainer = this.queryAllDeep('.jobs-search-results-list, .scaffold-layout__list')[0];
             if (listContainer && typeof listContainer.scrollBy === 'function') {
-                listContainer.scrollBy({ top: 600, behavior: 'smooth' });
+                listContainer.scrollBy({ top: 500, behavior: 'smooth' });
                 await this.humanDelay(700, 1200);
             }
         }

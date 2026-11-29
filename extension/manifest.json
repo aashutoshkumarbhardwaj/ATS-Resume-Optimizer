@@ -31,9 +31,10 @@
     "service_worker": "src/background/service-worker.js"
   },
   "action": {
-    "default_title": "Resume Fixer - Claude Agent",
+    "default_title": "Job Orbit - ATS Optimizer & Autonomous Agent",
     "default_icon": {
       "16": "src/assets/icons/icon-16.png",
+      "32": "src/assets/icons/icon-32.png",
       "48": "src/assets/icons/icon-48.png",
       "128": "src/assets/icons/icon-128.png"
     }
@@ -83,6 +84,7 @@
   ],
   "icons": {
     "16": "src/assets/icons/icon-16.png",
+    "32": "src/assets/icons/icon-32.png",
     "48": "src/assets/icons/icon-48.png",
     "128": "src/assets/icons/icon-128.png"
   },

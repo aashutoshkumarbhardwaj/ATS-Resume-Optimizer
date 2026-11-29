@@ -521,7 +521,11 @@ class VirtualCursorEngine {
             if (options && options.length > 0) {
                 chipsHtml = `
                     <div class="agent-dialogue-chips">
-                        ${options.map(opt => `<button type="button" class="agent-dialogue-chip" data-val="${escapeHtml(opt)}">${escapeHtml(opt)}</button>`).join('')}
+                        ${options.map(opt => {
+                            const val = typeof opt === 'string' ? opt : (opt.value || opt.label || '');
+                            const lbl = typeof opt === 'string' ? opt : (opt.label || opt.value || '');
+                            return `<button type="button" class="agent-dialogue-chip" data-val="${escapeHtml(val)}">${escapeHtml(lbl)}</button>`;
+                        }).join('')}
                     </div>
                 `;
             }

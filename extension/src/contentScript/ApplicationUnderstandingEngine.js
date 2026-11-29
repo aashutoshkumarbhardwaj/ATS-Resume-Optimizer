@@ -436,6 +436,72 @@ class ApplicationUnderstandingEngine {
     }
 
     /**
+     * Extract the discrete option label for a radio button or checkbox item
+     * (e.g. "Yes", "No", "Male", "Female"), avoiding the enclosing question title.
+     */
+    extractOptionLabel(input) {
+        if (!input) return '';
+
+        // 1. Attribute labels (aria-label, data-value, label)
+        const aria = input.getAttribute && (input.getAttribute('aria-label') || input.getAttribute('label'));
+        if (aria && aria.trim().length < 80 && !this.isGenericLabel(aria)) return aria.trim();
+
+        // 2. Explicit <label for="id">
+        if (input.id) {
+            const root = typeof input.getRootNode === 'function' ? input.getRootNode() : null;
+            const searchRoot = (root && typeof root.querySelector === 'function') ? root : document;
+            const labelEl = searchRoot.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+            if (labelEl) {
+                const clone = labelEl.cloneNode(true);
+                const reqs = clone.querySelectorAll('.asterisk, .required, [title="required"]');
+                reqs.forEach(r => r.remove());
+                const text = clone.textContent.trim();
+                if (text && text.length < 100 && !this.isGenericLabel(text)) return text;
+            }
+        }
+
+        // 3. Immediate parent or enclosing <label>
+        const parentLabel = input.closest('label');
+        if (parentLabel) {
+            const clone = parentLabel.cloneNode(true);
+            const nestedInput = clone.querySelector('input');
+            if (nestedInput) nestedInput.remove();
+            const text = clone.textContent.trim();
+            if (text && text.length < 100 && !this.isGenericLabel(text)) return text;
+        }
+
+        // 4. Sibling label or span/div text (e.g. SmartRecruiters .c-radio__text, .c-radio__label, or adjacent span)
+        const parent = input.parentElement;
+        if (parent) {
+            const siblingLabel = parent.querySelector('label, .c-radio__text, .c-radio__label, .radio-label, .custom-control-label, [class*="label" i], [class*="text" i]');
+            if (siblingLabel && siblingLabel !== input && !siblingLabel.contains(input)) {
+                const text = siblingLabel.textContent.trim();
+                if (text && text.length < 100 && !this.isGenericLabel(text)) return text;
+            }
+        }
+
+        // 5. Next immediate sibling element or text node
+        let next = input.nextSibling;
+        while (next) {
+            if (next.nodeType === Node.TEXT_NODE) {
+                const t = next.textContent.trim();
+                if (t && t.length < 80 && !this.isGenericLabel(t)) return t;
+            } else if (next.nodeType === Node.ELEMENT_NODE) {
+                const t = next.textContent.trim();
+                if (t && t.length < 100 && !this.isGenericLabel(t)) return t;
+                break;
+            }
+            next = next.nextSibling;
+        }
+
+        if (input.value && !/^(?:on|off|true|false)$/i.test(input.value)) {
+            return input.value.trim();
+        }
+
+        return input.value || '';
+    }
+
+    /**
      * Extract options from select/radio/checkbox fields
      */
     async extractOptions(element, fieldType) {
@@ -467,8 +533,7 @@ class ApplicationUnderstandingEngine {
                 }
             }
             for (const input of group) {
-                const optLabel = (input.getAttribute && (input.getAttribute('aria-label') || input.getAttribute('data-value') || input.getAttribute('label'))) ||
-                                 this.extractLabel(input) || input.value || '';
+                const optLabel = this.extractOptionLabel(input) || input.value || '';
                 options.push({
                     value: (input.getAttribute && input.getAttribute('data-value')) || input.value || optLabel,
                     label: this.cleanText(optLabel),

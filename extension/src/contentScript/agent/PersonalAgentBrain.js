@@ -468,6 +468,7 @@ class PersonalAgentBrain {
      * Check if candidate is eligible to work in target country
      */
     isEligibleInCountry(targetCountry) {
+        if (!targetCountry) return (this.profile.work_authorization !== 'No');
         const candCountry = (this.profile.country || 'India').toLowerCase();
         const normTarget = (targetCountry || '').toLowerCase();
         if (normTarget.includes(candCountry) || candCountry.includes(normTarget)) {
@@ -476,7 +477,10 @@ class PersonalAgentBrain {
         if (/india/i.test(candCountry) && /india/i.test(normTarget)) {
             return true;
         }
-        return this.profile.work_authorization === 'Yes';
+        if (/united\s*states|u\.?s\.?a?|america/i.test(normTarget)) {
+            return this.profile.work_authorization !== 'No';
+        }
+        return this.profile.work_authorization !== 'No';
     }
 
     /**
@@ -1051,8 +1055,19 @@ Candidate Knowledge Base:
             return this.calculateEarliestStartDate('text');
         }
 
+        // --- 6.5 Screening & Candidate Eligibility ---
+        // Referral / Did someone suggest you apply
+        if (/suggest(?:ed)?\s*you\s*apply|someone.*suggest|referr(?:ed|al)|if\s*(?:not|so).*(?:type|enter)\s*n\/?a/i.test(cleanLabel)) {
+            return p.referrer_name || p.referred_by || 'N/A';
+        }
+
+        // Essential functions & reasonable accommodation
+        if (/essential\s*functions|reasonable\s*accommodation|perform.*(?:essential|duties|functions)/i.test(cleanLabel)) {
+            return 'Yes';
+        }
+
         // --- 7. Ex-Employee / Former Employee Reasoning ---
-        if (/ex[- ]employee|former\s*employee|previously\s*(?:been\s*)?(?:worked|employed)|ever\s*(?:been\s*)?(?:worked|employed)|previous\s*employment/i.test(cleanLabel)) {
+        if (/ex[- ]employee|former\s*employee|previously\s*(?:been\s*)?(?:worked|employed)|ever\s*(?:been\s*)?(?:worked|employed)|previous\s*employment|worked\s*for.*(?:subsidiaries|global|contracting)/i.test(cleanLabel)) {
             let targetComp = fieldData.context?.company || '';
             if (!targetComp) {
                 const compMatch = cleanLabel.match(/(?:at|of|for|with)\s+([A-Za-z0-9\s&.,-]+?)(?:\?|$)/i);
@@ -1065,18 +1080,32 @@ Candidate Knowledge Base:
             return worked ? 'Yes' : 'No';
         }
 
+        // Follow-up details if yes to former employment
+        if (/if\s*yes\s*to\s*above|if\s*applicable.*dates.*position/i.test(cleanLabel)) {
+            return 'N/A';
+        }
+
         // --- 8. Work Authorization & Country Eligibility ---
+        if (/without\s*(?:required\s*)?sponsorship/i.test(cleanLabel)) {
+            return 'Yes';
+        }
         if (/authorized\s*to\s*work|legal.*work|eligib/i.test(cleanLabel)) {
-            if (/in\s+([a-zA-Z]+)/i.test(cleanLabel)) {
-                const match = cleanLabel.match(/in\s+([a-zA-Z]+)/i);
-                if (match && match[1]) {
-                    return this.isEligibleInCountry(match[1]) ? 'Yes' : 'No';
+            let targetCountry = '';
+            if (/(?:united\s*states|u\.?s\.?a?|america)/i.test(cleanLabel)) {
+                targetCountry = 'United States';
+            } else {
+                const match = cleanLabel.match(/\bin\s+([a-zA-Z\s]+?)(?:\?|\*|$)/i);
+                if (match && match[1] && !/^(?:the|an?|any)$/i.test(match[1].trim())) {
+                    targetCountry = match[1].trim();
                 }
             }
-            return p.work_authorization || 'Yes';
+            return this.isEligibleInCountry(targetCountry) ? 'Yes' : 'No';
         }
         if (/require.*sponsorship|sponsor.*visa/i.test(cleanLabel)) {
             return p.require_sponsorship || 'No';
+        }
+        if (/hourly.*(?:compensation|rate|salary|range)|compensation\s*range.*hourly|hourly\s*target/i.test(cleanLabel)) {
+            return p.hourly_rate || p.target_hourly || '$50 - $70';
         }
 
         // --- 9. Professional Experience & Notice Period ---
@@ -1223,8 +1252,20 @@ Candidate Knowledge Base:
             if (opt) return typeof opt === 'string' ? opt : (opt.value || opt.label);
         }
 
+        // 3.5 Essential Functions & Accommodations
+        if (/essential\s*functions|reasonable\s*accommodation|perform.*(?:essential|duties|functions)/i.test(label)) {
+            const yesOpt = options.find(o => /^(yes|true|y)$/i.test(String(o.label || o.value || o).trim()));
+            if (yesOpt) return typeof yesOpt === 'string' ? yesOpt : (yesOpt.value || yesOpt.label);
+        }
+
+        // Referral Question Options
+        if (/suggest(?:ed)?\s*you\s*apply|someone.*suggest|referr/i.test(label)) {
+            const noOpt = options.find(o => /^(no|false|none|n\/?a)$/i.test(String(o.label || o.value || o).trim()));
+            if (noOpt) return typeof noOpt === 'string' ? noOpt : (noOpt.value || noOpt.label);
+        }
+
         // 4. Ex-Employee / Former Employee Options (Answer 'No' unless candidate worked there)
-        if (/ex[- ]employee|former\s*employee|previously\s*(?:been\s*)?(?:worked|employed)|ever\s*(?:been\s*)?(?:worked|employed)|previous\s*employment/i.test(label)) {
+        if (/ex[- ]employee|former\s*employee|previously\s*(?:been\s*)?(?:worked|employed)|ever\s*(?:been\s*)?(?:worked|employed)|previous\s*employment|worked\s*for.*(?:subsidiaries|global|contracting)/i.test(label)) {
             let targetComp = context?.company || '';
             if (!targetComp) {
                 const compMatch = label.match(/(?:at|of|for|with)\s+([A-Za-z0-9\s&.,-]+?)(?:\?|$)/i);
@@ -1240,14 +1281,22 @@ Candidate Knowledge Base:
         }
 
         // 5. Work Authorization & Country Eligibility
-        if (/authorized|legal.*work|eligib/i.test(label)) {
-            let isEligible = true;
-            if (/in\s+([a-zA-Z]+)/i.test(label)) {
-                const match = label.match(/in\s+([a-zA-Z]+)/i);
-                if (match && match[1]) {
-                    isEligible = this.isEligibleInCountry(match[1]);
+        if (/without\s*(?:required\s*)?sponsorship/i.test(label)) {
+            const yesOpt = options.find(o => /^(yes|true|y)$/i.test(String(o.label || o.value || o).trim()));
+            if (yesOpt) return typeof yesOpt === 'string' ? yesOpt : (yesOpt.value || yesOpt.label);
+        }
+
+        if (/(?:authorized|legal.*work|eligib)/i.test(label)) {
+            let targetCountry = '';
+            if (/(?:united\s*states|u\.?s\.?a?|america)/i.test(label)) {
+                targetCountry = 'United States';
+            } else {
+                const match = label.match(/\bin\s+([a-zA-Z\s]+?)(?:\?|\*|$)/i);
+                if (match && match[1] && !/^(?:the|an?|any)$/i.test(match[1].trim())) {
+                    targetCountry = match[1].trim();
                 }
             }
+            const isEligible = this.isEligibleInCountry(targetCountry);
             const choice = isEligible ? 'yes' : 'no';
             const opt = options.find(o => new RegExp(`^(${choice}|true|authorized|eligible)$`, 'i').test(String(o.label || o.value || o).trim()));
             if (opt) return typeof opt === 'string' ? opt : (opt.value || opt.label);

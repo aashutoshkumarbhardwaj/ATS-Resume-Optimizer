@@ -358,7 +358,26 @@ class AutonomousAgentOrchestrator {
                                            (field.label && (field.label.includes('*') || /\brequired\b/i.test(field.label))) || 
                                            (typeof element.hasAttribute === 'function' && (element.hasAttribute('required') || element.getAttribute('aria-required') === 'true'));
 
-                    const cleanLabel = (field.label || field.name || '').replace(/[\*:]+/g, '').trim();
+                    let cleanLabel = (field.label || field.name || '').replace(/[\*:]+/g, '').trim();
+                    if (!cleanLabel && element) {
+                        if (this.engine && typeof this.engine.extractLabel === 'function') {
+                            cleanLabel = (this.engine.extractLabel(element) || '').replace(/[\*:]+/g, '').trim();
+                        }
+                        if (!cleanLabel) {
+                            const container = (typeof element.closest === 'function' ? element.closest('.form-group, .field, fieldset, [role="radiogroup"], .c-field, spl-input, spl-textarea, spl-select, spl-radio-group') : null) || element.parentElement;
+                            if (container) {
+                                const heading = container.querySelector('label, [class*="label" i], [class*="title" i], [class*="question" i], legend, h1, h2, h3, h4');
+                                if (heading && heading !== element && !heading.contains(element)) {
+                                    cleanLabel = (heading.textContent || '').replace(/[\*:]+/g, '').trim();
+                                }
+                            }
+                        }
+                        if (!cleanLabel) {
+                            cleanLabel = (field.name || field.id || 'Application Question').replace(/[\*:]+/g, '').trim();
+                        }
+                    }
+                    cleanLabel = cleanLabel.replace(/\s*\d+\s*\/\s*\d+\s*$/g, '').trim();
+
                     const isQuestionOrScreening = isRequiredField || 
                                                  field.type === 'textarea' || 
                                                  (element && element.tagName === 'TEXTAREA') ||
@@ -380,25 +399,53 @@ class AutonomousAgentOrchestrator {
                     if (answer === null || answer === undefined || answer === '') {
                         // If still unresolved and it's a question or required field: prompt the user interactively
                         if (isRequiredField || isQuestionOrScreening) {
-                            console.log(`[AgentOrchestrator] ⚠️ Question "${field.label}" not auto-resolved. Prompting user...`);
+                            console.log(`[AgentOrchestrator] ⚠️ Question "${field.label || cleanLabel}" not auto-resolved. Prompting user...`);
                             this.cursor.setStatus(`Question: "${cleanLabel.slice(0, 35)}..."`, '❓', 'asking');
                             this.cursor.highlightElement(element);
 
                             let optionsList = (field.options || []).map(o => typeof o === 'string' ? o : (o.label || o.value)).filter(Boolean);
                             if (optionsList.length === 0 && element.tagName === 'SELECT') {
                                 optionsList = Array.from(element.options).map(o => o.text.trim()).filter(t => t && !/^(?:select|choose|--|\bselect\s*an\s*option\b)/i.test(t));
+                            } else if (optionsList.length === 0 && (field.type === 'radio' || element.type === 'radio' || element.getAttribute('role') === 'radio')) {
+                                const radioGroup = this.getRadioGroup(element);
+                                if (radioGroup.length > 0) {
+                                    optionsList = radioGroup.map(r => {
+                                        const aria = r.getAttribute && (r.getAttribute('aria-label') || r.getAttribute('label'));
+                                        if (aria) return aria.trim();
+                                        if (r.id) {
+                                            const l = document.querySelector(`label[for="${CSS.escape(r.id)}"]`);
+                                            if (l) return l.textContent.trim();
+                                        }
+                                        if (r.parentElement) {
+                                            const l = r.parentElement.querySelector('label, .c-radio__text, .radio-label, [class*="label" i], [class*="text" i]');
+                                            if (l && l !== r) return l.textContent.trim();
+                                        }
+                                        return r.value;
+                                    }).filter(Boolean);
+                                }
+                            } else if (optionsList.length === 0 && (element.getAttribute('role') === 'combobox' || element.getAttribute('role') === 'listbox')) {
+                                const optEls = element.querySelectorAll('[role="option"], li');
+                                if (optEls.length > 0) {
+                                    optionsList = Array.from(optEls).map(o => o.textContent.trim()).filter(Boolean);
+                                }
+                            }
+
+                            // If it's a binary question or radio without parsed options, provide clean Yes / No chips
+                            if (optionsList.length === 0 && (field.type === 'radio' || element.type === 'radio' || /^(?:are|is|do|does|did|have|has|will|can|should|would)\b/i.test(cleanLabel))) {
+                                optionsList = ['Yes', 'No'];
                             }
                             optionsList = optionsList.slice(0, 8);
 
+                            const displayPrompt = cleanLabel ? `${cleanLabel}${isRequiredField ? ' (*)' : ''}` : `Application Question (*):`;
                             const userChoice = await this.cursor.askUser(
-                                `${cleanLabel}${isRequiredField ? ' (*)' : ''}`,
+                                displayPrompt,
                                 optionsList
                             );
 
                             if (userChoice && String(userChoice).trim() !== '') {
                                 answer = userChoice.trim();
                                 if (this.brain && typeof this.brain.saveToMemory === 'function') {
-                                    this.brain.saveToMemory(field.label, answer, field);
+                                    this.brain.saveToMemory(field.label || cleanLabel, answer, field);
                                 }
                             }
                         }
@@ -1177,32 +1224,78 @@ class AutonomousAgentOrchestrator {
 
         if (targetRadio) {
             const rLabel = getRadioLabel(targetRadio);
+
+            // Find best clickable element (visible label or custom styled container)
+            let clickableTarget = targetRadio;
+            if (targetRadio.id) {
+                const l = document.querySelector(`label[for="${CSS.escape(targetRadio.id)}"]`);
+                if (l) clickableTarget = l;
+            }
+            if (clickableTarget === targetRadio && typeof targetRadio.closest === 'function') {
+                const parentWrapper = targetRadio.closest('.c-radio, .radio-label, label, .form-check, spl-radio');
+                if (parentWrapper) clickableTarget = parentWrapper;
+            }
+
             if (this.cursor) {
                 this.cursor.setStatus(`Selecting option: "${rLabel || targetRadio.value}"...`, '🔘', 'moving');
-                await this.cursor.moveTo(targetRadio);
-                this.cursor.highlightElement(targetRadio);
-                await this.cursor.click(targetRadio);
+                await this.cursor.moveTo(clickableTarget);
+                this.cursor.highlightElement(clickableTarget);
+                await this.cursor.click(clickableTarget);
             }
-            const isAriaRadio = targetRadio.getAttribute && targetRadio.getAttribute('role') === 'radio';
+
+            // A. Native React/Vue descriptor setter for checked state
             if (targetRadio.tagName === 'INPUT') {
-                targetRadio.checked = true;
-            } else if (targetRadio.shadowRoot && typeof targetRadio.shadowRoot.querySelector === 'function') {
+                try {
+                    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+                    if (descriptor && descriptor.set) {
+                        descriptor.set.call(targetRadio, true);
+                    } else {
+                        targetRadio.checked = true;
+                    }
+                } catch (e) {
+                    targetRadio.checked = true;
+                }
+            }
+
+            const isAriaRadio = targetRadio.getAttribute && targetRadio.getAttribute('role') === 'radio';
+            if (isAriaRadio) {
+                targetRadio.setAttribute('aria-checked', 'true');
+            }
+
+            // B. Handle Web Components / Shadow DOM internal radios
+            if (targetRadio.shadowRoot && typeof targetRadio.shadowRoot.querySelector === 'function') {
                 const innerRadio = targetRadio.shadowRoot.querySelector('input[type="radio"], [role="radio"]');
                 if (innerRadio) {
-                    if (innerRadio.tagName === 'INPUT') innerRadio.checked = true;
+                    if (innerRadio.tagName === 'INPUT') {
+                        try {
+                            const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+                            if (desc && desc.set) desc.set.call(innerRadio, true);
+                            else innerRadio.checked = true;
+                        } catch (e) {
+                            innerRadio.checked = true;
+                        }
+                    }
                     if (typeof innerRadio.click === 'function') innerRadio.click();
                     innerRadio.dispatchEvent(new Event('input', { bubbles: true }));
                     innerRadio.dispatchEvent(new Event('change', { bubbles: true }));
                 }
             }
-            if (isAriaRadio) {
-                targetRadio.setAttribute('aria-checked', 'true');
+
+            // C. Dispatch full mouse/pointer events on clickableTarget & targetRadio
+            try {
+                if (typeof MouseEvent !== 'undefined') {
+                    clickableTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                    clickableTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+                    clickableTarget.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                }
+            } catch (e) {}
+
+            if (clickableTarget !== targetRadio) {
+                try {
+                    if (typeof targetRadio.click === 'function') targetRadio.click();
+                } catch (e) {}
             }
-            if (typeof MouseEvent !== 'undefined') {
-                targetRadio.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-                targetRadio.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-            }
-            if (typeof targetRadio.click === 'function') targetRadio.click();
+
             targetRadio.dispatchEvent(new Event('input', { bubbles: true }));
             targetRadio.dispatchEvent(new Event('change', { bubbles: true }));
             return true;
@@ -1688,13 +1781,17 @@ class AutonomousAgentOrchestrator {
         const candidates = Array.from(document.querySelectorAll(applySelectors.join(',')));
         let applyBtn = candidates.find(el => {
             if (!this.isElementVisible(el)) return false;
+            // Exclude footer, nav, and header elements
+            if (el.closest?.('footer, .global-footer, .global-footer-compact, #compactfooter-current-year, [role="contentinfo"], nav, header')) {
+                return false;
+            }
             
             // Check text
             const text = (el.textContent || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
             if (!text || text.length > 70) return false;
 
-            // Exclude non-application actions
-            if (/already\s*applied|terms\s*apply|how\s*to\s*apply|who\s*can\s*apply|apply\s*filter|apply\s*coupon|apply\s*discount/i.test(text)) {
+            // Exclude non-application actions and footer/help links
+            if (/already\s*applied|terms\s*apply|how\s*to\s*apply|who\s*can\s*apply|apply\s*filter|apply\s*coupon|apply\s*discount|questions\?|help\s*center|privacy/i.test(text)) {
                 return false;
             }
 
@@ -1723,7 +1820,17 @@ class AutonomousAgentOrchestrator {
                 'a[href*="/job/"]',
                 '.career-job-item'
             ];
-            const jobCards = Array.from(document.querySelectorAll(jobListingSelectors.join(','))).filter(el => this.isElementVisible(el));
+            const jobCards = Array.from(document.querySelectorAll(jobListingSelectors.join(','))).filter(el => {
+                if (!this.isElementVisible(el)) return false;
+                if (el.closest?.('footer, .global-footer, .global-footer-compact, #compactfooter-current-year, [role="contentinfo"], nav, header')) {
+                    return false;
+                }
+                const text = (el.textContent || '').trim().toLowerCase();
+                if (/questions\?|help\s*center|privacy|terms|select\s*language|recommendation\s*transparency/i.test(text)) {
+                    return false;
+                }
+                return true;
+            });
             if (jobCards.length > 0) {
                 const targetJob = jobCards[0];
                 console.log('[AgentOrchestrator] 📄 Detected job listing card. Clicking to open job description...');
@@ -1737,6 +1844,9 @@ class AutonomousAgentOrchestrator {
                 const recheckedCandidates = Array.from(document.querySelectorAll(applySelectors.join(',')));
                 applyBtn = recheckedCandidates.find(el => {
                     if (!this.isElementVisible(el)) return false;
+                    if (el.closest?.('footer, .global-footer, .global-footer-compact, #compactfooter-current-year, [role="contentinfo"], nav, header')) {
+                        return false;
+                    }
                     const text = (el.textContent || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
                     return /^(?:apply|easy\s*apply|quick\s*apply|start\s*application)\b/i.test(text) ||
                            /\bapply\s*(?:now|online|for\s*this\s*job|to\s*job|with\s*resume|today)\b/i.test(text);

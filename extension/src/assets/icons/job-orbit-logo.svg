@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Background Radial Glow -->
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="50%" fx="50%" fy="50%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.25"/>
+      <stop offset="60%" stop-color="#D97757" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0F1117" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Starburst Gradient: Anthropic Warmth to Google Gemini Coolness -->
+    <linearGradient id="starGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF8A65"/>
+      <stop offset="30%" stop-color="#D97757"/>
+      <stop offset="70%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <!-- Orbital Ring Gradient -->
+    <linearGradient id="orbitGradient" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97757" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#A855F7" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.95"/>
+    </linearGradient>
+
+    <!-- Secondary Orbit Ring Gradient -->
+    <linearGradient id="orbitInnerGradient" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.6"/>
+      <stop offset="50%" stop-color="#C084FC" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#FB923C" stop-opacity="0.2"/>
+    </linearGradient>
+
+    <!-- Squircle Background Gradient -->
+    <linearGradient id="squircleBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#181926"/>
+      <stop offset="50%" stop-color="#12131D"/>
+      <stop offset="100%" stop-color="#0A0B10"/>
+    </linearGradient>
+
+    <!-- Subtle Border Stroke -->
+    <linearGradient id="borderStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF8A65" stop-opacity="0.4"/>
+      <stop offset="50%" stop-color="#8B5CF6" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.4"/>
+    </linearGradient>
+
+    <!-- Center Core Glow -->
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="40%" stop-color="#FFD1B3" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#D97757" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Drop Shadows -->
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="16" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+
+    <filter id="crispGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+
+  <!-- Base Squircle Container -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#squircleBg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="112" stroke="url(#borderStroke)" stroke-width="2.5" fill="none"/>
+
+  <!-- Ambient Light Sphere -->
+  <circle cx="256" cy="256" r="220" fill="url(#bgGlow)"/>
+
+  <!-- OUTER ORBITAL RING (Tilted Ellipse) -->
+  <g transform="translate(256, 256) rotate(-28) translate(-256, -256)" filter="url(#crispGlow)">
+    <!-- Back arc of outer orbit -->
+    <ellipse cx="256" cy="256" rx="192" ry="74" fill="none" stroke="url(#orbitGradient)" stroke-width="6.5" stroke-linecap="round" stroke-dasharray="14 10 320 12"/>
+    
+    <!-- Inner faint trajectory orbit -->
+    <ellipse cx="256" cy="256" rx="164" ry="58" fill="none" stroke="url(#orbitInnerGradient)" stroke-width="2.5" stroke-dasharray="6 8"/>
+
+    <!-- Orbital Satellite Node (Target Job Opportunity) -->
+    <circle cx="442" cy="242" r="10" fill="#38BDF8"/>
+    <circle cx="442" cy="242" r="18" fill="#38BDF8" fill-opacity="0.3"/>
+
+    <!-- Left Accent Node -->
+    <circle cx="70" cy="270" r="7" fill="#FF8A65"/>
+    <circle cx="70" cy="270" r="14" fill="#FF8A65" fill-opacity="0.3"/>
+  </g>
+
+  <!-- CENTRAL AI STARBURST (Claude & Gemini Inspired Organic 4-Point Star) -->
+  <!-- Shape generated with harmonic cubic Bézier curves for razor sharpness -->
+  <g filter="url(#crispGlow)">
+    <!-- Outer Glow Silhouette -->
+    <path d="M256 64 C256 168 288 200 392 256 C288 312 256 344 256 448 C256 344 224 312 120 256 C224 200 256 168 256 64 Z" 
+          fill="url(#starGradient)" 
+          opacity="0.95"/>
+
+    <!-- Core Dynamic Specular Highlights -->
+    <path d="M256 108 C256 182 280 206 354 256 C280 306 256 330 256 404 C256 330 232 306 158 256 C232 206 256 182 256 108 Z" 
+          fill="#FFFFFF" 
+          opacity="0.3"/>
+
+    <!-- Small 4-Point Diamond Center Star (Gemini Sparkle) -->
+    <path d="M256 196 C256 230 266 240 300 256 C266 272 256 282 256 316 C256 282 246 272 212 256 C246 240 256 230 256 196 Z" 
+          fill="#FFFFFF" 
+          opacity="0.85"/>
+
+    <!-- Center Luminous Core -->
+    <circle cx="256" cy="256" r="16" fill="url(#coreGlow)"/>
+  </g>
+
+  <!-- Front Arc of the Orbital Ring for 3D depth passing in front of star's lower corner -->
+  <g transform="translate(256, 256) rotate(-28) translate(-256, -256)">
+    <path d="M 120 290 A 192 74 0 0 0 392 256" 
+          fill="none" 
+          stroke="url(#orbitGradient)" 
+          stroke-width="7" 
+          stroke-linecap="round"/>
+  </g>
+</svg>
