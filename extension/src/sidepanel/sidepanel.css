@@ -351,8 +351,47 @@ body {
 
 .kanban-summary-grid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+}
+
+.metric.highlight-today {
+    background: linear-gradient(135deg, rgba(217, 119, 87, 0.08), rgba(251, 146, 60, 0.12));
+    border: 1px solid rgba(217, 119, 87, 0.28);
+    border-radius: var(--radius-sm);
+}
+
+.btn-streak {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(217, 119, 87, 0.12), rgba(251, 146, 60, 0.18));
+    border: 1px solid rgba(217, 119, 87, 0.35);
+    color: #C2410C;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.btn-streak:hover {
+    background: linear-gradient(135deg, rgba(217, 119, 87, 0.22), rgba(251, 146, 60, 0.3));
+    border-color: rgba(217, 119, 87, 0.6);
+    transform: translateY(-1px);
+    box-shadow: 0 2px 6px rgba(217, 119, 87, 0.2);
+}
+
+.streak-flame {
+    font-size: 12px;
+    filter: drop-shadow(0 0 4px rgba(251, 146, 60, 0.6));
+    animation: pulseFlame 1.8s infinite ease-in-out;
+}
+
+@keyframes pulseFlame {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.18); }
 }
 
 .metric {

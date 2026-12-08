@@ -92,7 +92,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Tab 5 Controls (Kanban)
     const btnRefreshKanban = document.getElementById('btnRefreshKanban');
+    const btnKanbanStreak = document.getElementById('btnKanbanStreak');
+    const kanbanStreakCount = document.getElementById('kanbanStreakCount');
     const kanbanCountWishlist = document.getElementById('kanbanCountWishlist');
+    const kanbanCountToday = document.getElementById('kanbanCountToday');
     const kanbanCountApplied = document.getElementById('kanbanCountApplied');
     const kanbanCountInterview = document.getElementById('kanbanCountInterview');
     const kanbanCountOffer = document.getElementById('kanbanCountOffer');
@@ -148,6 +151,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (targetId === 'tab-agent') scanPagePerception();
             if (targetId === 'tab-answers') renderAnswersList();
+            if (targetId === 'tab-profile') loadCandidateProfile();
             if (targetId === 'tab-kanban') loadKanbanData();
         });
     });
@@ -1426,9 +1430,58 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ──────────────────────────────────────────────────────────────────────────
     // 4. CANDIDATE PROFILE & PERSONAS (Standardized Comprehensive Schema)
     // ──────────────────────────────────────────────────────────────────────────
+    function renderCustomProfileFields(customFieldsObj = {}) {
+        const container = document.getElementById('profCustomFieldsList');
+        if (!container) return;
+
+        const entries = Object.entries(customFieldsObj || {}).filter(([k]) => k && k.trim());
+        if (entries.length === 0) {
+            container.innerHTML = '<div style="font-size:11px; color:#8E8C82; padding:6px 8px; background:#FAF9F5; border:1px dashed #E8E6DF; border-radius:6px;">No custom learned details yet. As you fill new questions or add details below, they appear here permanently.</div>';
+            return;
+        }
+
+        container.innerHTML = entries.map(([key, val], idx) => `
+            <div class="custom-profile-row" style="display:flex; gap:6px; align-items:center; background:#FAF9F5; padding:6px 8px; border:1px solid #E8E6DF; border-radius:6px;">
+                <div style="flex:1; min-width:0;">
+                    <div style="font-size:10px; font-weight:600; color:#636159; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(key)}">${escapeHtml(key)}</div>
+                    <input type="text" class="custom-field-val-input" data-custom-key="${escapeHtml(key)}" value="${escapeHtml(String(val ?? ''))}" style="width:100%; margin-top:2px; padding:4px 6px; font-size:11.5px; border:1px solid #D5D3CB; border-radius:4px; background:#FFFFFF; color:#1C1B18;">
+                </div>
+                <button type="button" class="btn-delete-custom-field" data-custom-key="${escapeHtml(key)}" title="Remove detail" style="background:none; border:none; color:#9A918A; cursor:pointer; font-size:14px; padding:2px 5px; line-height:1;">×</button>
+            </div>
+        `).join('');
+
+        container.querySelectorAll('.custom-field-val-input').forEach((inp) => {
+            const syncChange = () => {
+                const k = inp.getAttribute('data-custom-key');
+                if (!currentProfile.customFields) currentProfile.customFields = {};
+                currentProfile.customFields[k] = inp.value.trim();
+                triggerProfileAutoSave(true);
+            };
+            inp.addEventListener('change', syncChange);
+            inp.addEventListener('blur', syncChange);
+        });
+
+        container.querySelectorAll('.btn-delete-custom-field').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const k = btn.getAttribute('data-custom-key');
+                if (currentProfile.customFields && Object.prototype.hasOwnProperty.call(currentProfile.customFields, k)) {
+                    delete currentProfile.customFields[k];
+                    renderCustomProfileFields(currentProfile.customFields);
+                    triggerProfileAutoSave(true);
+                }
+            });
+        });
+    }
+
     async function loadCandidateProfile() {
-        const data = await chrome.storage.local.get(['autofillProfile', 'userProfile', 'activePersona', 'personas']);
-        currentProfile = data.autofillProfile || data.userProfile || {};
+        const data = await chrome.storage.local.get(['autofillProfile', 'userProfile', 'profile', 'activePersona', 'personas']);
+        currentProfile = Object.assign({}, data.profile || {}, data.userProfile || {}, data.autofillProfile || {});
+        currentProfile.customFields = Object.assign(
+            {},
+            data.profile?.customFields || {},
+            data.userProfile?.customFields || {},
+            data.autofillProfile?.customFields || {}
+        );
 
         // Contact & Location
         document.getElementById('profFirstName').value = currentProfile.first_name || (currentProfile.full_name ? currentProfile.full_name.split(' ')[0] : '');
@@ -1458,21 +1511,30 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // Education
         document.getElementById('profDegree').value = currentProfile.degree || currentProfile.highest_education || "Bachelor's Degree";
+        const profBr = document.getElementById('profBranch');
+        if (profBr) profBr.value = currentProfile.branch || currentProfile.major || '';
         document.getElementById('profUniversity').value = currentProfile.university || currentProfile.school || '';
         document.getElementById('profGradYear').value = currentProfile.graduation_year || '';
-        document.getElementById('profGPA').value = currentProfile.gpa || '';
+        document.getElementById('profGPA').value = currentProfile.gpa || currentProfile.cgpa || '';
+        const profHr = document.getElementById('profHourlyRate');
+        if (profHr) profHr.value = currentProfile.hourly_rate || currentProfile.target_hourly || '';
 
         // Work Auth & Compensation
         document.getElementById('profWorkAuth').value = currentProfile.work_authorization || 'Yes';
         document.getElementById('profSponsorship').value = currentProfile.require_sponsorship || 'No';
-        document.getElementById('profSalary').value = currentProfile.expected_salary || currentProfile.salary || '';
+        const profCurrSal = document.getElementById('profCurrentSalary');
+        if (profCurrSal) profCurrSal.value = currentProfile.current_salary || currentProfile.currentSalary || currentProfile.currentCTC || '';
+        document.getElementById('profSalary').value = currentProfile.expected_salary || currentProfile.expectedSalary || currentProfile.salary || '';
         document.getElementById('profRelocate').value = currentProfile.willing_to_relocate || 'Yes';
 
         // EEO Demographics
         document.getElementById('profGender').value = currentProfile.gender || 'Male';
         document.getElementById('profVeteran').value = currentProfile.veteran_status || 'I am not a protected veteran';
         document.getElementById('profDisability').value = currentProfile.disability_status || 'No, I do not have a disability';
-        document.getElementById('profEthnicity').value = currentProfile.race_ethnicity || 'Decline to Self-Identify';
+        document.getElementById('profEthnicity').value = currentProfile.race_ethnicity || currentProfile.ethnicity || 'Decline to Self-Identify';
+
+        // Dynamic Learned & Custom Details
+        renderCustomProfileFields(currentProfile.customFields);
     }
 
     /**
@@ -1515,25 +1577,41 @@ document.addEventListener('DOMContentLoaded', async () => {
             skills: (document.getElementById('profSkills')?.value || '').split(/[,;\n]+/).map(s => s.trim()).filter(Boolean),
             degree: (document.getElementById('profDegree')?.value || "Bachelor's Degree").trim(),
             highest_education: (document.getElementById('profDegree')?.value || "Bachelor's Degree").trim(),
+            branch: (document.getElementById('profBranch')?.value || '').trim(),
+            major: (document.getElementById('profBranch')?.value || '').trim(),
             university: (document.getElementById('profUniversity')?.value || '').trim(),
             school: (document.getElementById('profUniversity')?.value || '').trim(),
             graduation_year: (document.getElementById('profGradYear')?.value || '').trim(),
             gpa: (document.getElementById('profGPA')?.value || '').trim(),
+            cgpa: (document.getElementById('profGPA')?.value || '').trim(),
+            hourly_rate: (document.getElementById('profHourlyRate')?.value || '').trim(),
             work_authorization: document.getElementById('profWorkAuth')?.value || 'Yes',
             require_sponsorship: document.getElementById('profSponsorship')?.value || 'No',
+            current_salary: (document.getElementById('profCurrentSalary')?.value || '').trim(),
+            currentSalary: (document.getElementById('profCurrentSalary')?.value || '').trim(),
+            currentCTC: (document.getElementById('profCurrentSalary')?.value || '').trim(),
             expected_salary: (document.getElementById('profSalary')?.value || '').trim(),
+            expectedSalary: (document.getElementById('profSalary')?.value || '').trim(),
             salary: (document.getElementById('profSalary')?.value || '').trim(),
             willing_to_relocate: document.getElementById('profRelocate')?.value || 'Yes',
             gender: document.getElementById('profGender')?.value || 'Male',
             veteran_status: document.getElementById('profVeteran')?.value || 'I am not a protected veteran',
             disability_status: document.getElementById('profDisability')?.value || 'No, I do not have a disability',
-            race_ethnicity: document.getElementById('profEthnicity')?.value || 'Decline to Self-Identify'
+            race_ethnicity: document.getElementById('profEthnicity')?.value || 'Decline to Self-Identify',
+            customFields: Object.assign({}, currentProfile.customFields || {})
         };
 
         await chrome.storage.local.set({
             autofillProfile: currentProfile,
-            userProfile: currentProfile
+            userProfile: currentProfile,
+            profile: currentProfile
         });
+        if (chrome.storage.sync) {
+            chrome.storage.sync.set({
+                autofillProfile: currentProfile,
+                userProfile: currentProfile
+            }).catch?.(() => {});
+        }
 
         // Sync with active tab's UserContextGraphEngine and PersonalAgentBrain immediately
         try {
@@ -1602,6 +1680,39 @@ document.addEventListener('DOMContentLoaded', async () => {
         await saveCurrentProfile(false);
     });
 
+    const btnAddCustomField = document.getElementById('btnAddCustomField');
+    if (btnAddCustomField) {
+        btnAddCustomField.addEventListener('click', async () => {
+            const kEl = document.getElementById('newCustomFieldKey');
+            const vEl = document.getElementById('newCustomFieldVal');
+            const k = (kEl?.value || '').trim();
+            const v = (vEl?.value || '').trim();
+            if (!k || !v) return;
+            if (!currentProfile.customFields) currentProfile.customFields = {};
+            currentProfile.customFields[k] = v;
+            if (kEl) kEl.value = '';
+            if (vEl) vEl.value = '';
+            renderCustomProfileFields(currentProfile.customFields);
+            await saveCurrentProfile(false);
+        });
+    }
+
+    // Auto-refresh Profile UI whenever agent learns/updates candidate details in storage
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+        chrome.storage.onChanged.addListener((changes, areaName) => {
+            if (areaName !== 'local') return;
+            if (changes.autofillProfile || changes.userProfile) {
+                const profilePane = document.getElementById('tab-profile');
+                // Refresh if not actively focused inside an input to avoid cursor jumping
+                const activeEl = document.activeElement;
+                const isEditingProfile = profilePane && activeEl && profilePane.contains(activeEl) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
+                if (!isEditingProfile) {
+                    loadCandidateProfile();
+                }
+            }
+        });
+    }
+
     // ──────────────────────────────────────────────────────────────────────────
     // 5. APPLICATIONS KANBAN
     // ──────────────────────────────────────────────────────────────────────────
@@ -1614,6 +1725,91 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (['needs_review', 'in_progress', 'failed', 'rejected', 'withdrawn'].includes(s)) return s;
         return 'applied';
     }
+
+    function calculateApplicationStreak(records) {
+        if (!Array.isArray(records) || records.length === 0) {
+            return { currentStreak: 0, appliedToday: 0, bestStreak: 0 };
+        }
+        const today = new Date();
+        const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+        
+        let appliedToday = 0;
+        const activeDates = new Set();
+
+        for (const rec of records) {
+            if (!rec || !rec.date) continue;
+            const d = new Date(rec.date);
+            if (isNaN(d.getTime())) continue;
+            
+            const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            const isAppliedStatus = ['applied', 'submitted', 'interview', 'interviewing', 'offer'].includes(String(rec.status || '').toLowerCase());
+            
+            if (dateStr === todayStr && isAppliedStatus) {
+                appliedToday++;
+            }
+            if (isAppliedStatus) {
+                activeDates.add(dateStr);
+            }
+        }
+
+        const sortedDates = Array.from(activeDates).sort().reverse();
+        if (sortedDates.length === 0) {
+            return { currentStreak: 0, appliedToday, bestStreak: 0 };
+        }
+
+        const yesterday = new Date(today);
+        yesterday.setDate(yesterday.getDate() - 1);
+        const yesterdayStr = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+
+        let currentStreak = 0;
+        let checkDate = new Date(today);
+
+        if (activeDates.has(todayStr)) {
+            checkDate = new Date(today);
+        } else if (activeDates.has(yesterdayStr)) {
+            checkDate = new Date(yesterday);
+        } else {
+            return { currentStreak: 0, appliedToday, bestStreak: calculateBestStreak(sortedDates) };
+        }
+
+        while (true) {
+            const dStr = `${checkDate.getFullYear()}-${String(checkDate.getMonth() + 1).padStart(2, '0')}-${String(checkDate.getDate()).padStart(2, '0')}`;
+            if (activeDates.has(dStr)) {
+                currentStreak++;
+                checkDate.setDate(checkDate.getDate() - 1);
+            } else {
+                break;
+            }
+        }
+
+        return {
+            currentStreak,
+            appliedToday,
+            bestStreak: Math.max(currentStreak, calculateBestStreak(sortedDates))
+        };
+    }
+
+    function calculateBestStreak(sortedDatesDesc) {
+        if (!sortedDatesDesc || sortedDatesDesc.length === 0) return 0;
+        const dates = Array.from(new Set(sortedDatesDesc)).sort();
+        let maxStreak = 1;
+        let tempStreak = 1;
+
+        for (let i = 1; i < dates.length; i++) {
+            const prev = new Date(dates[i - 1]);
+            const curr = new Date(dates[i]);
+            const diffDays = Math.round((curr - prev) / (1000 * 60 * 60 * 24));
+            if (diffDays === 1) {
+                tempStreak++;
+                if (tempStreak > maxStreak) maxStreak = tempStreak;
+            } else if (diffDays > 1) {
+                tempStreak = 1;
+            }
+        }
+        return maxStreak;
+    }
+
+    let currentStreakStats = { currentStreak: 0, appliedToday: 0, bestStreak: 0 };
 
     async function loadKanbanData() {
         const data = await chrome.storage.local.get([
@@ -1659,10 +1855,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (counts[app.status] !== undefined) counts[app.status]++;
         });
 
-        kanbanCountWishlist.textContent = counts.wishlist;
-        kanbanCountApplied.textContent = counts.applied;
-        kanbanCountInterview.textContent = counts.interview;
-        kanbanCountOffer.textContent = counts.offer;
+        currentStreakStats = calculateApplicationStreak(applicationRecords);
+
+        if (kanbanCountWishlist) kanbanCountWishlist.textContent = counts.wishlist;
+        if (kanbanCountToday) kanbanCountToday.textContent = currentStreakStats.appliedToday;
+        if (kanbanCountApplied) kanbanCountApplied.textContent = counts.applied;
+        if (kanbanCountInterview) kanbanCountInterview.textContent = counts.interview;
+        if (kanbanCountOffer) kanbanCountOffer.textContent = counts.offer;
+        if (kanbanStreakCount) kanbanStreakCount.textContent = currentStreakStats.currentStreak;
 
         if (applicationRecords.length === 0) {
             kanbanListContainer.innerHTML = '<div class="empty-state"><p>No tracked applications yet. Run the agent or click "+ Track Page".</p></div>';
@@ -1732,6 +1932,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     btnRefreshKanban.addEventListener('click', loadKanbanData);
+
+    if (btnKanbanStreak) {
+        btnKanbanStreak.addEventListener('click', () => {
+            const s = currentStreakStats.currentStreak;
+            const t = currentStreakStats.appliedToday;
+            const b = currentStreakStats.bestStreak;
+            const msg = `🔥 Application Streak: ${s} Day${s === 1 ? '' : 's'}\n` +
+                        `📅 Applied Today: ${t} job${t === 1 ? '' : 's'}\n` +
+                        `🏆 Best Streak: ${b} Day${b === 1 ? '' : 's'}\n\n` +
+                        (s > 0 ? `🚀 Keep the momentum going! Applying daily increases interview callbacks by up to 3x.` : `💡 Submit an application today to ignite your daily application streak!`);
+            alert(msg);
+        });
+    }
 
     // ──────────────────────────────────────────────────────────────────────────
     // 6. SETTINGS & CLOUD SYNC

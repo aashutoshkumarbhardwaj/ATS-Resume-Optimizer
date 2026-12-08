@@ -403,6 +403,181 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         return el.placeholder || el.name || '';
     }
 
+    /**
+     * Inspect HTML attributes and LinkedIn live character counters / helper hints for an input
+     */
+    extractFieldConstraints(el, modal) {
+        if (!el) return { maxLength: 0, isNumeric: false, inputMode: '', pattern: '' };
+        const label = this.extractModalFieldLabel(el, modal);
+        const htmlMax = (typeof el.maxLength === 'number' && el.maxLength > 0 && el.maxLength < 100000) ? el.maxLength : 0;
+        const inputMode = (typeof el.getAttribute === 'function' ? el.getAttribute('inputmode') : el.inputMode) || '';
+        const pattern = (typeof el.getAttribute === 'function' ? el.getAttribute('pattern') : el.pattern) || '';
+
+        let counterMax = 0;
+        let helperText = '';
+        const group = typeof el.closest === 'function'
+            ? el.closest('.fb-dash-form-element, .artdeco-text-input--container, .artdeco-text-input, fieldset, .form-group')
+            : null;
+
+        if (group) {
+            const counterCandidates = typeof group.querySelectorAll === 'function'
+                ? Array.from(group.querySelectorAll('.fb-dash-form-element__character-count, .artdeco-text-input--hint, span, p, div'))
+                : [];
+            const searchTexts = counterCandidates.length > 0
+                ? counterCandidates.map(n => (n.textContent || n.innerText || '').trim())
+                : [(group.textContent || group.innerText || '').trim()];
+
+            for (const txt of searchTexts) {
+                const countMatch = txt.match(/\b(\d+)\s*\/\s*(\d+)\b/);
+                if (countMatch) {
+                    const parsedMax = parseInt(countMatch[2], 10);
+                    if (parsedMax > 0 && (counterMax === 0 || parsedMax < counterMax)) {
+                        counterMax = parsedMax;
+                    }
+                }
+            }
+            const errNode = typeof group.querySelector === 'function'
+                ? group.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error], [role="alert"], .artdeco-text-input--hint')
+                : null;
+            if (errNode) {
+                helperText = (errNode.textContent || errNode.innerText || '').trim();
+            }
+        }
+
+        const effectiveMax = (htmlMax > 0 && counterMax > 0)
+            ? Math.min(htmlMax, counterMax)
+            : (counterMax || htmlMax);
+
+        const isNumeric = Boolean(
+            el.type === 'number' ||
+            inputMode === 'numeric' ||
+            inputMode === 'decimal' ||
+            /[0-9]|\\d/.test(pattern) ||
+            /whole\s*number|decimal\s*number|numeric|digits?\s*only|enter\s*a\s*number/i.test(`${helperText} ${el.placeholder || ''}`) ||
+            /\b(?:how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you)|years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*years|cgpa|gpa|percentage)\b/i.test(label)
+        );
+
+        return { maxLength: effectiveMax, isNumeric, inputMode, pattern, helperText };
+    }
+
+    /**
+     * Check whether a specific field currently shows inline validation error or character counter overflow
+     */
+    getFieldValidationState(el, modal) {
+        if (!el) return { hasError: false, errorText: '', counterOverflow: false, maxLength: 0 };
+        const constraints = this.extractFieldConstraints(el, modal);
+        const ariaInvalid = typeof el.getAttribute === 'function' && el.getAttribute('aria-invalid') === 'true';
+        const validityInvalid = Boolean(el.validity && el.validity.valid === false);
+
+        let hasErrorNode = false;
+        let errorText = '';
+        let counterOverflow = false;
+
+        const group = typeof el.closest === 'function'
+            ? el.closest('.fb-dash-form-element, .artdeco-text-input--container, .artdeco-text-input, fieldset, .form-group')
+            : null;
+
+        if (group) {
+            if (group.classList?.contains('fb-dash-form-element--error') || group.classList?.contains('artdeco-text-input--error')) {
+                hasErrorNode = true;
+            }
+            const errNode = typeof group.querySelector === 'function'
+                ? group.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element__error-message, [role="alert"], .error-message')
+                : null;
+            if (errNode) {
+                errorText = (errNode.textContent || errNode.innerText || '').trim();
+                if (errorText.length > 0) hasErrorNode = true;
+            }
+            const nodes = typeof group.querySelectorAll === 'function'
+                ? Array.from(group.querySelectorAll('.fb-dash-form-element__character-count, span, p, div'))
+                : [];
+            for (const n of nodes) {
+                const m = (n.textContent || n.innerText || '').trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+                if (m) {
+                    const cur = parseInt(m[1], 10);
+                    const max = parseInt(m[2], 10);
+                    if (max > 0 && cur > max) {
+                        counterOverflow = true;
+                        errorText = errorText || `Exceeded limit ${cur}/${max}`;
+                    }
+                }
+            }
+        }
+
+        const currentVal = String(el.value ?? '').trim();
+        if (constraints.maxLength > 0 && currentVal.length > constraints.maxLength) {
+            counterOverflow = true;
+            errorText = errorText || `Exceeded limit ${currentVal.length}/${constraints.maxLength}`;
+        }
+
+        return {
+            hasError: ariaInvalid || validityInvalid || hasErrorNode || counterOverflow,
+            errorText: errorText || constraints.helperText || '',
+            counterOverflow,
+            maxLength: constraints.maxLength,
+            isNumeric: constraints.isNumeric,
+            inputMode: constraints.inputMode,
+            pattern: constraints.pattern
+        };
+    }
+
+    /**
+     * Immediately repair an invalid field using Cloudflare AI Worker + bidirectional fallback:
+     * - Text rejected -> replaces with integer/number (int)
+     * - Integer rejected -> replaces with concise text (vice versa)
+     */
+    async repairFieldWithNumericOrShortFallback(el, modal, label, attemptedVal, brain, validationState) {
+        const currentVal = String(attemptedVal ?? el.value ?? '').trim();
+        let corrected = null;
+        let repairSource = 'fallback';
+
+        if (brain && typeof brain.resolveValidationRepair === 'function') {
+            const repairRes = await brain.resolveValidationRepair(label, currentVal, {
+                errorText: validationState?.errorText || '',
+                maxLength: validationState?.maxLength || 0,
+                type: el?.type || 'text',
+                inputMode: validationState?.inputMode || '',
+                pattern: validationState?.pattern || '',
+                element: el
+            });
+            corrected = repairRes?.value ?? null;
+            repairSource = repairRes?.source || 'brain_validation_repair';
+        } else if (brain && typeof brain.deriveNumericOrShortFallback === 'function') {
+            const wasNumeric = /^\s*-?\d+(?:\.\d+)?\s*$/.test(currentVal);
+            corrected = wasNumeric && typeof brain.deriveTextFallback === 'function'
+                ? brain.deriveTextFallback(label, currentVal, validationState || {})
+                : brain.deriveNumericOrShortFallback(label, currentVal, { ...validationState, forceNumeric: true, element: el });
+        } else {
+            const wasNumeric = /^\s*-?\d+(?:\.\d+)?\s*$/.test(currentVal);
+            if (wasNumeric) {
+                corrected = /how\s*long|years|experience/i.test(label) ? `${currentVal} years` : (/notice/i.test(label) ? 'Immediate' : 'Negotiable');
+            } else {
+                const numMatch = currentVal.match(/(\d+(?:\.\d+)?)/);
+                corrected = numMatch ? numMatch[1] : (/salary|ctc|compensation/i.test(label) ? '600000' : (/notice/i.test(label) ? '0' : '2'));
+            }
+        }
+
+        if (corrected !== null && corrected !== undefined && String(corrected).trim() !== '' && String(corrected).trim() !== currentVal) {
+            const cleanCorrected = String(corrected).trim();
+            console.log(`[LinkedInEasyApply] 🔧 Self-correcting invalid field "${label}" (${validationState?.errorText || 'invalid'}) via ${repairSource}: "${currentVal}" -> "${cleanCorrected}"`);
+            await this.orchestrator.trustedClick(el);
+            this.setNativeValue(el, cleanCorrected);
+            if (typeof el.dispatchEvent === 'function') {
+                try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) {}
+            }
+            if (brain && brain.answerCache) {
+                const key = (brain.cleanQuestionLabel ? brain.cleanQuestionLabel(label) : label).toLowerCase().trim();
+                if (key) brain.answerCache.delete(key);
+            }
+            if (brain && typeof brain.saveToMemory === 'function') {
+                brain.saveToMemory(label, cleanCorrected, { element: el });
+            }
+            await this.humanDelay(100, 180);
+            return cleanCorrected;
+        }
+        return null;
+    }
+
     async fillModalStep(modal, jobContext = {}, isRepair = false) {
         const orch = this.orchestrator;
         const brain = orch.brain;
@@ -415,6 +590,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             const radios = Array.from(group.querySelectorAll('input[type="radio"]'));
             if (radios.length === 0) continue;
             if (!isRepair && radios.some((r) => r.checked)) continue;
+            if (isRepair && radios.some((r) => r.checked) && !group.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error]')) continue;
 
             const legend = group.querySelector('legend, span[data-test-form-element-label], .fb-dash-form-element__label, label');
             const question = (legend?.textContent || legend?.innerText || group.getAttribute('aria-label') || '').trim();
@@ -477,23 +653,53 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 continue;
             }
 
-            // Skip fields that already have valid user data (unless in repair mode and field is invalid)
-            if (!isRepair && el.value && String(el.value).trim() !== '' && el.tagName !== 'SELECT') continue;
-            if (!isRepair && el.tagName === 'SELECT' && el.value && !/select an option/i.test(el.options?.[el.selectedIndex]?.text || '')) {
+            const existingState = this.getFieldValidationState(el, modal);
+
+            // Skip fields that already have valid user data
+            if (!isRepair && el.value && String(el.value).trim() !== '' && el.tagName !== 'SELECT' && !existingState.hasError) continue;
+            if (!isRepair && el.tagName === 'SELECT' && el.value && !/select an option/i.test(el.options?.[el.selectedIndex]?.text || '') && !existingState.hasError) {
                 continue;
             }
 
-            // Numeric Experience Screening Question
-            if (/\b(?:how\s*many\s*years|years\s*of\s*experience|total\s*years)\b/i.test(label) || el.pattern === '[0-9]*' || el.type === 'number') {
-                const yoe = String(parseInt(brain?.profile?.years_of_experience || '3', 10) || 3);
-                if (cursor) await cursor.moveTo(el);
-                await orch.trustedClick(el);
-                this.setNativeValue(el, yoe);
-                await this.humanDelay(60, 120);
+            // In repair mode: leave already-valid fields untouched, ONLY fix empty or erroring fields!
+            if (isRepair && el.value && String(el.value).trim() !== '' && el.tagName !== 'SELECT') {
+                if (!existingState.hasError) continue;
+                await this.repairFieldWithNumericOrShortFallback(el, modal, label, el.value, brain, existingState);
                 continue;
             }
 
-            // Standard resolution via PersonalAgentBrain
+            const constraints = this.extractFieldConstraints(el, modal);
+
+            // Numeric Experience & Salary Screening Questions (including Current Salary, Expected Salary, How many years, How long...)
+            if (
+                /\b(?:how\s*many\s*(?:years|months)|years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*years|how\s*long\s*(?:have\s*you\s*been|did\s*you)|years?\s*(?:coding|programming|developing)|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|package|pay))\b/i.test(label) ||
+                constraints.pattern === '[0-9]*' ||
+                el.type === 'number' ||
+                constraints.isNumeric
+            ) {
+                const numericVal = brain && typeof brain.deriveNumericOrShortFallback === 'function'
+                    ? brain.deriveNumericOrShortFallback(label, '', { ...constraints, forceNumeric: true, element: el })
+                    : String(parseInt(brain?.profile?.years_of_experience || '2', 10) || 2);
+                if (numericVal && /^\d+(?:\.\d+)?$/.test(numericVal)) {
+                    if (cursor) await cursor.moveTo(el);
+                    await orch.trustedClick(el);
+                    this.setNativeValue(el, numericVal);
+                    if (typeof el.dispatchEvent === 'function') {
+                        try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) {}
+                    }
+                    await this.humanDelay(60, 120);
+                    // Bidirectional check: if integer was rejected by this field -> immediately replace with concise text!
+                    const postNumState = this.getFieldValidationState(el, modal);
+                    if (postNumState.hasError) {
+                        await this.repairFieldWithNumericOrShortFallback(el, modal, label, numericVal, brain, postNumState);
+                    } else if (brain && typeof brain.saveToMemory === 'function') {
+                        brain.saveToMemory(label, numericVal, { element: el });
+                    }
+                    continue;
+                }
+            }
+
+            // Standard resolution via PersonalAgentBrain (passing extracted constraints!)
             const options = el.tagName === 'SELECT'
                 ? Array.from(el.options).map((o) => (o.text || o.innerText || '').trim()).filter((t) => t && !/select an option/i.test(t))
                 : [];
@@ -501,7 +707,17 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             let res = null;
             if (brain) {
                 res = await brain.resolveAnswer(
-                    { label, type: el.tagName === 'SELECT' ? 'select' : (el.type || 'text'), name: el.name || el.id || '', options, element: el },
+                    {
+                        label,
+                        type: el.tagName === 'SELECT' ? 'select' : (el.type || 'text'),
+                        name: el.name || el.id || '',
+                        options,
+                        element: el,
+                        maxLength: constraints.maxLength,
+                        isNumeric: constraints.isNumeric,
+                        inputMode: constraints.inputMode,
+                        pattern: constraints.pattern
+                    },
                     { ...jobContext, virtualCursor: cursor }
                 );
             }
@@ -509,9 +725,15 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             let val = res?.value;
             // Fallback for empty required text fields in repair mode
             if ((val === null || val === undefined || String(val).trim() === '') && isRepair) {
-                if (/salary|ctc|compensation/i.test(label)) val = brain?.profile?.expected_salary || 'Open';
-                else if (/notice/i.test(label)) val = brain?.profile?.notice_period || 'Immediately';
-                else val = 'N/A';
+                if (brain && typeof brain.deriveNumericOrShortFallback === 'function' && /salary|ctc|compensation|notice|experience|years|how\s*long|gpa|cgpa/i.test(label)) {
+                    val = brain.deriveNumericOrShortFallback(label, '', { ...constraints, forceNumeric: true, element: el });
+                } else if (/salary|ctc|compensation/i.test(label)) {
+                    val = '600000';
+                } else if (/notice/i.test(label)) {
+                    val = '0';
+                } else {
+                    val = 'N/A';
+                }
             }
 
             if (val === null || val === undefined || String(val).trim() === '') continue;
@@ -533,8 +755,20 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 } else {
                     this.setNativeValue(el, val);
                 }
+                if (typeof el.dispatchEvent === 'function') {
+                    try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) {}
+                }
                 if (typeof orch.ensureDropdownSelectionAndDismiss === 'function') {
                     await orch.ensureDropdownSelectionAndDismiss(el, val, label);
+                }
+
+                // Real-time post-fill validation check: if LinkedIn immediately flags Invalid input / counter overflow, auto-repair to numeric!
+                await this.humanDelay(60, 110);
+                const postState = this.getFieldValidationState(el, modal);
+                if (postState.hasError) {
+                    await this.repairFieldWithNumericOrShortFallback(el, modal, label, val, brain, postState);
+                } else if (brain && typeof brain.saveToMemory === 'function') {
+                    brain.saveToMemory(label, val, { element: el });
                 }
             }
             await this.humanDelay(50, 100);
@@ -645,16 +879,19 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             if (typeof nextOrReviewBtn.click === 'function') nextOrReviewBtn.click();
             await this.humanDelay(400, 700);
 
-            // Validation Error Recovery Check
-            const hasError = activeModal.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element--error');
+            // Validation Error Recovery Check (up to 2 automatic numeric/constraint repair passes)
+            let hasError = activeModal.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element--error');
             if (hasError && step >= 1) {
-                console.log('[LinkedInEasyApply] ⚠️ Form validation feedback encountered, applying automatic repair...');
-                await this.fillModalStep(activeModal, { ...jobContext, company, jobTitle }, true);
-                await this.humanDelay(300, 500);
-                await orch.trustedClick(nextOrReviewBtn);
-                if (typeof nextOrReviewBtn.click === 'function') nextOrReviewBtn.click();
-                await this.humanDelay(600, 1000);
-                if (activeModal.querySelector('.artdeco-inline-feedback--error')) {
+                for (let repairAttempt = 1; repairAttempt <= 2 && hasError; repairAttempt++) {
+                    console.log(`[LinkedInEasyApply] ⚠️ Form validation feedback encountered (attempt ${repairAttempt}/2), applying numeric/constraint repair...`);
+                    await this.fillModalStep(activeModal, { ...jobContext, company, jobTitle }, true);
+                    await this.humanDelay(250, 450);
+                    await orch.trustedClick(nextOrReviewBtn);
+                    if (typeof nextOrReviewBtn.click === 'function') nextOrReviewBtn.click();
+                    await this.humanDelay(500, 900);
+                    hasError = activeModal.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element--error');
+                }
+                if (hasError) {
                     await this.dismissModal(activeModal);
                     return { status: 'validation_error', company, jobTitle };
                 }

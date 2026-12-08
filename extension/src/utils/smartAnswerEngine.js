@@ -14,9 +14,9 @@ const SmartAnswerEngine = (() => {
         { name: 'why_role',      patterns: [/why.{0,20}(this role|position|job)/i, /why are you.{0,20}interested/i, /what.{0,20}motivate/i] },
         { name: 'strength',      patterns: [/\bstrength\b/i, /what.{0,15}(good at|best at|excel)/i, /greatest asset/i] },
         { name: 'weakness',      patterns: [/\bweakness\b/i, /area.{0,15}improve/i, /what.{0,15}work on/i] },
-        { name: 'experience_years', patterns: [/how many years/i, /years of experience/i, /how long.{0,15}(work|experience)/i] },
+        { name: 'experience_years', patterns: [/how many years/i, /years of experience/i, /how long.{0,25}(work|experience|coding|programming|developing|using)/i, /\bexperience in years\b/i] },
         { name: 'experience_with',  patterns: [/experience with .+/i, /familiar with .+/i, /worked with .+/i, /knowledge of .+/i] },
-        { name: 'salary',        patterns: [/salary expectation/i, /expected.{0,15}(ctc|salary|compensation|pay)/i, /what.{0,20}(earn|expect to make)/i] },
+        { name: 'salary',        patterns: [/salary expectation/i, /(?:current|expected|desired|present|annual|base)\s*(?:ctc|salary|compensation|pay|package)/i, /\bsalary\b|\bctc\b/i, /what.{0,20}(earn|expect to make)/i] },
         { name: 'notice_period', patterns: [/notice period/i, /when.{0,20}(start|available|join)/i, /earliest.{0,15}(start|available)/i, /availability/i] },
         { name: 'location',      patterns: [/relocat/i, /willing to.{0,20}(travel|move)/i, /work.{0,15}(remote|onsite|hybrid)/i] },
         { name: 'achievement',   patterns: [/greatest achievement/i, /proud.{0,15}accomplishment/i, /describe.{0,15}success/i] },
@@ -135,11 +135,15 @@ const SmartAnswerEngine = (() => {
             const related = allSkills.slice(0, 3).join(', ');
             return trim100(`While my primary hands-on stack is centered around ${related || 'modern engineering frameworks'}, my foundational knowledge of system design and fast ramp-up capabilities enable me to master and apply ${kw} immediately in production.`);
         },
-        salary(r, p) {
-            const ctc = p?.expectedCTC?.trim() || p?.expected_salary?.trim();
-            return ctc && ctc.length > 0
-                ? trim100(`My target compensation is ${ctc}, in line with my experience and industry benchmarks. I am open to discussing the complete package based on overall benefits and equity opportunities.`)
-                : trim100(`My compensation expectations are competitive and aligned with market standards for this position. I value the overall opportunity, growth scope, and total rewards, and am very open to discussing details.`);
+        salary(r, p, subject, question) {
+            const isCurrent = /\bcurrent\b|\bpresent\b/i.test(question || '');
+            const ctc = isCurrent
+                ? (p?.currentCTC?.trim() || p?.current_salary?.trim())
+                : (p?.expectedCTC?.trim() || p?.expected_salary?.trim());
+            const digits = (ctc || '').replace(/,/g, '').match(/\d+/);
+            if (digits) return digits[0];
+            const isIndia = /india/i.test(p?.country || '');
+            return isIndia ? (isCurrent ? '400000' : '600000') : (isCurrent ? '65000' : '80000');
         },
         notice_period(r, p) {
             const np = p?.noticePeriod?.trim() || p?.notice_period?.trim();

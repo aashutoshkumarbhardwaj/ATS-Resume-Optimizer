@@ -83,6 +83,9 @@ window.UnifiedAutofillButton = class {
         try {
             const container = document.createElement('div');
             container.id = this.buttonId;
+            try {
+                if (typeof container.setAttribute === 'function') container.setAttribute('popover', 'manual');
+            } catch (e) {}
             
             // Create shadow DOM for style isolation
             const shadow = container.attachShadow({ mode: 'open' });
@@ -92,12 +95,26 @@ window.UnifiedAutofillButton = class {
             style.textContent = `
                 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
 
-                :host {
-                    position: fixed;
+                :host,
+                :host(:popover-open) {
+                    position: fixed !important;
+                    inset: auto;
                     bottom: 20px;
                     right: 20px;
-                    z-index: 2147483647;
+                    width: fit-content;
+                    height: fit-content;
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    border: none !important;
+                    background: transparent !important;
+                    overflow: visible !important;
+                    z-index: 2147483647 !important;
                     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+                }
+
+                :host::backdrop {
+                    display: none !important;
+                    background: transparent !important;
                 }
                 
                 .button-wrapper {
@@ -363,6 +380,41 @@ window.UnifiedAutofillButton = class {
             shadow.appendChild(wrapper);
             shadow.appendChild(minPill);
             document.body.appendChild(container);
+
+            // Promote floating bar into Chrome Top Layer so LinkedIn modals never dim or cover it
+            const promoteFloatingBar = () => {
+                try {
+                    if (typeof container.showPopover === 'function') {
+                        if (typeof container.matches === 'function' && container.matches(':popover-open')) {
+                            container.hidePopover();
+                        }
+                        container.showPopover();
+                    }
+                } catch (e) {}
+            };
+            promoteFloatingBar();
+
+            // Re-promote cleanly whenever a new page modal/dialog mounts
+            if (typeof MutationObserver !== 'undefined') {
+                let rePromoteTimer = null;
+                const obs = new MutationObserver((mutations) => {
+                    const hasDialog = mutations.some((m) =>
+                        Array.from(m.addedNodes || []).some((n) =>
+                            n && n.nodeType === 1 && (
+                                n.tagName === 'DIALOG' ||
+                                n.getAttribute?.('role') === 'dialog' ||
+                                n.classList?.contains?.('artdeco-modal-overlay') ||
+                                n.querySelector?.('[role="dialog"], dialog, .artdeco-modal')
+                            )
+                        )
+                    );
+                    if (hasDialog) {
+                        clearTimeout(rePromoteTimer);
+                        rePromoteTimer = setTimeout(promoteFloatingBar, 80);
+                    }
+                });
+                obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
+            }
             
             // Get elements from shadow DOM
             const agentBtn = wrapper.querySelector('#run-agent-btn');

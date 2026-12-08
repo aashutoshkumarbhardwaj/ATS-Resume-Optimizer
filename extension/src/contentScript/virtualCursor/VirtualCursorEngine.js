@@ -39,6 +39,10 @@ class VirtualCursorEngine {
 
         const host = document.createElement('div');
         host.id = this.overlayId;
+        try {
+            if (typeof host.setAttribute === 'function') host.setAttribute('popover', 'manual');
+        } catch (e) {}
+        this.hostEl = host;
         this.shadowRoot = host.attachShadow({ mode: 'open' });
 
         // Inject styles
@@ -46,7 +50,7 @@ class VirtualCursorEngine {
         style.textContent = window.VirtualCursorStyles || '';
         this.shadowRoot.appendChild(style);
 
-        // Inject HTML
+        // Inject HTML (Keep #dialogue-container outside .virtual-cursor so transform never traps fixed popups!)
         this.container = document.createElement('div');
         this.container.className = 'virtual-cursor-container';
         this.container.innerHTML = `
@@ -67,14 +71,18 @@ class VirtualCursorEngine {
                     <span class="hud-text" id="hud-text">Agent initializing...</span>
                     <button class="hud-stop-btn" id="hud-stop-btn" title="Stop Autonomous Agent">⏹ Stop</button>
                 </div>
-
-                <!-- Interactive Question Container -->
-                <div id="dialogue-container"></div>
             </div>
         `;
 
+        // Mount interactive prompt container at ShadowRoot top level so position:fixed is strictly viewport-anchored
+        this.dialogueContainer = document.createElement('div');
+        this.dialogueContainer.id = 'dialogue-container';
+        this.dialogueContainer.className = 'dialogue-layer';
+
         this.shadowRoot.appendChild(this.container);
+        this.shadowRoot.appendChild(this.dialogueContainer);
         document.documentElement.appendChild(host);
+        this.promoteToTopLayer();
 
         // Cache elements
         this.cursorEl = this.shadowRoot.getElementById('virtual-cursor');
@@ -83,7 +91,6 @@ class VirtualCursorEngine {
         this.hudIconEl = this.shadowRoot.getElementById('hud-icon');
         this.hudStopBtn = this.shadowRoot.getElementById('hud-stop-btn');
         this.spotlightEl = this.shadowRoot.getElementById('target-spotlight');
-        this.dialogueContainer = this.shadowRoot.getElementById('dialogue-container');
 
         if (this.hudStopBtn && typeof this.hudStopBtn.addEventListener === 'function') {
             this.hudStopBtn.addEventListener('click', (e) => {
@@ -98,6 +105,32 @@ class VirtualCursorEngine {
         this.updateCursorPosition(this.currentX, this.currentY);
         this.isMounted = true;
         this.isAborted = false;
+    }
+
+    /**
+     * Promote host into Chrome's native Top Layer (strictly above LinkedIn <dialog> and max-zIndex modals)
+     */
+    promoteToTopLayer() {
+        const host = this.hostEl || document.getElementById(this.overlayId);
+        if (!host) return;
+        try {
+            if (typeof host.setAttribute === 'function' && !host.hasAttribute('popover')) {
+                host.setAttribute('popover', 'manual');
+            }
+            if (typeof host.showPopover === 'function') {
+                if (typeof host.matches === 'function' && host.matches(':popover-open')) {
+                    host.hidePopover();
+                }
+                host.showPopover();
+            }
+        } catch (e) {
+            // Fallback: re-append as last child of documentElement
+            try {
+                if (document.documentElement && host.parentElement === document.documentElement) {
+                    document.documentElement.appendChild(host);
+                }
+            } catch (e2) {}
+        }
     }
 
     /**
@@ -486,6 +519,8 @@ class VirtualCursorEngine {
      * Display an interactive in-page prompt when user preference is missing
      */
     async askUser(questionText, options = []) {
+        if (!this.isMounted) this.mount();
+        this.promoteToTopLayer();
         this.playChime('prompt');
         this.setStatus(`Waiting for your input...`, '❓', 'asking');
 
@@ -497,14 +532,6 @@ class VirtualCursorEngine {
 
             const card = document.createElement('div');
             card.className = 'agent-dialogue-card';
-
-            // Clamp position so the card stays inside viewport bounds
-            if (this.currentX + 350 > (window.innerWidth || 1280)) {
-                card.style.left = '-336px';
-            }
-            if (this.currentY + 230 > (window.innerHeight || 800)) {
-                card.style.top = '-200px';
-            }
 
             const escapeHtml = (str) => String(str || '')
                 .replace(/&/g, '&amp;')
@@ -586,6 +613,8 @@ class VirtualCursorEngine {
      * Display a pre-submission review safety gate modal before final submit
      */
     async showReviewModal(stats = {}) {
+        if (!this.isMounted) this.mount();
+        this.promoteToTopLayer();
         this.playChime('success');
         this.setStatus(`Review Application Ready 🎉`, '✅', 'idle');
 

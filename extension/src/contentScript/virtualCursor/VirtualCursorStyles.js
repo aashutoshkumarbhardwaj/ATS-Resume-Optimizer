@@ -4,17 +4,35 @@
  */
 
 const VirtualCursorStyles = `
-:host {
+:host,
+:host(:popover-open) {
     all: initial;
+    position: fixed !important;
+    inset: 0 !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    pointer-events: none !important;
+    z-index: 2147483647 !important;
+    overflow: visible !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+:host::backdrop {
+    display: none !important;
+    background: transparent !important;
+}
+
+.dialogue-layer {
     position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
-    height: 100vh;
+    inset: 0;
     pointer-events: none;
     z-index: 2147483647;
-    overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
 .virtual-cursor-container {
@@ -187,21 +205,22 @@ const VirtualCursorStyles = `
     opacity: 1;
 }
 
-/* Interactive Question Card - Matches Job Orbit Chrome Extension UI */
+/* Interactive Question Card - Fixed Top-Right Above Any Modal */
 .agent-dialogue-card {
-    position: absolute;
-    top: 26px;
-    left: 14px;
-    width: 330px;
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    width: 340px;
+    max-width: calc(100vw - 40px);
     background: #ffffff;
-    border: 1px solid #e8e3dc;
+    border: 1.5px solid #d97757;
     border-radius: 14px;
     padding: 14px 16px;
-    box-shadow: 0 14px 34px rgba(24, 24, 27, 0.14), 0 2px 8px rgba(24, 24, 27, 0.06);
+    box-shadow: 0 20px 44px rgba(24, 24, 27, 0.28), 0 4px 12px rgba(24, 24, 27, 0.12);
     color: #1f2937;
     pointer-events: auto;
     font-size: 13px;
-    z-index: 20;
+    z-index: 2147483647;
     animation: fadeInScale 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 

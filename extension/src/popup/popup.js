@@ -4634,6 +4634,91 @@ async function initPersonaSwitcher() {
     }
 }
 
+function calculatePopupApplicationStreak(records) {
+    if (!Array.isArray(records) || records.length === 0) {
+        return { currentStreak: 0, appliedToday: 0, bestStreak: 0 };
+    }
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    
+    let appliedToday = 0;
+    const activeDates = new Set();
+
+    for (const rec of records) {
+        if (!rec) continue;
+        const rawDate = rec.date || rec.created_at || rec.applied_at || rec.timestamp;
+        if (!rawDate) continue;
+        const d = new Date(rawDate);
+        if (isNaN(d.getTime())) continue;
+        
+        const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const isAppliedStatus = ['applied', 'submitted', 'interview', 'interviewing', 'offer'].includes(String(rec.status || '').toLowerCase());
+        
+        if (dateStr === todayStr && isAppliedStatus) {
+            appliedToday++;
+        }
+        if (isAppliedStatus) {
+            activeDates.add(dateStr);
+        }
+    }
+
+    const sortedDates = Array.from(activeDates).sort().reverse();
+    if (sortedDates.length === 0) {
+        return { currentStreak: 0, appliedToday, bestStreak: 0 };
+    }
+
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayStr = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+
+    let currentStreak = 0;
+    let checkDate = new Date(today);
+
+    if (activeDates.has(todayStr)) {
+        checkDate = new Date(today);
+    } else if (activeDates.has(yesterdayStr)) {
+        checkDate = new Date(yesterday);
+    } else {
+        return { currentStreak: 0, appliedToday, bestStreak: calculatePopupBestStreak(sortedDates) };
+    }
+
+    while (true) {
+        const dStr = `${checkDate.getFullYear()}-${String(checkDate.getMonth() + 1).padStart(2, '0')}-${String(checkDate.getDate()).padStart(2, '0')}`;
+        if (activeDates.has(dStr)) {
+            currentStreak++;
+            checkDate.setDate(checkDate.getDate() - 1);
+        } else {
+            break;
+        }
+    }
+
+    return {
+        currentStreak,
+        appliedToday,
+        bestStreak: Math.max(currentStreak, calculatePopupBestStreak(sortedDates))
+    };
+}
+
+function calculatePopupBestStreak(sortedDatesDesc) {
+    if (!sortedDatesDesc || sortedDatesDesc.length === 0) return 0;
+    const dates = Array.from(new Set(sortedDatesDesc)).sort();
+    let maxStreak = 1;
+    let tempStreak = 1;
+
+    for (let i = 1; i < dates.length; i++) {
+        const prev = new Date(dates[i - 1]);
+        const curr = new Date(dates[i]);
+        const diffDays = Math.round((curr - prev) / (1000 * 60 * 60 * 24));
+        if (diffDays === 1) {
+            tempStreak++;
+            if (tempStreak > maxStreak) maxStreak = tempStreak;
+        } else if (diffDays > 1) {
+            tempStreak = 1;
+        }
+    }
+    return maxStreak;
+}
+
 /**
  * 2. Visual Application Kanban Board
  */
@@ -4699,6 +4784,25 @@ async function renderKanbanBoard() {
     if (countApplied) countApplied.textContent = groups.applied.length;
     if (countInterviewing) countInterviewing.textContent = groups.interviewing.length;
     if (countOffer) countOffer.textContent = groups.offer.length;
+
+    // Daily Streak & Applied Today calculation
+    const popupStreakCount = document.getElementById('popupStreakCount');
+    const popupAppliedTodayCount = document.getElementById('popupAppliedTodayCount');
+    const popupKanbanStreakBtn = document.getElementById('popupKanbanStreakBtn');
+
+    const streakStats = calculatePopupApplicationStreak(uniqueApps);
+    if (popupStreakCount) popupStreakCount.textContent = streakStats.currentStreak;
+    if (popupAppliedTodayCount) popupAppliedTodayCount.textContent = streakStats.appliedToday;
+
+    if (popupKanbanStreakBtn && !popupKanbanStreakBtn.__hasStreakListener) {
+        popupKanbanStreakBtn.__hasStreakListener = true;
+        popupKanbanStreakBtn.addEventListener('click', () => {
+            const s = streakStats.currentStreak;
+            const t = streakStats.appliedToday;
+            const b = streakStats.bestStreak;
+            alert(`🔥 Application Streak: ${s} Day${s === 1 ? '' : 's'}\n📅 Applied Today: ${t} job${t === 1 ? '' : 's'}\n🏆 Best Streak: ${b} Day${b === 1 ? '' : 's'}\n\n${s > 0 ? '🚀 Fantastic momentum! Consistency accelerates interview callbacks.' : '💡 Apply to a job today to build your streak!'}`);
+        });
+    }
 
     const renderCards = (apps, container, statusKey) => {
         if (apps.length === 0) {

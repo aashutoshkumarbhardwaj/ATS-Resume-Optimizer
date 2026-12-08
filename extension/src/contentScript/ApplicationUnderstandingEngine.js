@@ -1198,7 +1198,8 @@ class FieldClassifier {
             city: {
                 patterns: [
                     'city', 'town', 'municipality', 'urban area', 'your city',
-                    'city name', 'current city', 'home city', 'residing city'
+                    'city name', 'current city', 'home city', 'residing city',
+                    'present location', 'current location', 'your location', 'location'
                 ],
                 confidence: 0.95
             },
@@ -1328,6 +1329,15 @@ class FieldClassifier {
                     'dribbble portfolio', 'dribbble account'
                 ],
                 confidence: 0.95
+            },
+
+            social_network: {
+                patterns: [
+                    'other social network', 'social network', 'social media',
+                    'social profile', 'other social', 'other profile', 'social link',
+                    'social media link', 'x profile', 'x (fka twitter)'
+                ],
+                confidence: 0.92
             },
             
             // ==================== EXPERIENCE & SKILLS ====================
@@ -1657,7 +1667,7 @@ class FieldClassifier {
             // ==================== LEGAL & COMPLIANCE ====================
             gender: {
                 patterns: [
-                    'gender', 'sex', 'gender identity', 'male', 'female', 'other',
+                    'gender', 'sex', 'gender identity',
                     'your gender', 'what is your gender', 'gender preference',
                     'gender identification'
                 ],

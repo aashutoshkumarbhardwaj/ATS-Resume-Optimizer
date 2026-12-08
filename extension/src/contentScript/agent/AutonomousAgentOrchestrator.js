@@ -1027,18 +1027,34 @@ class AutonomousAgentOrchestrator {
         const matches = actualStr.length > 0 && (actualStr === expectedStr || actualStr.includes(expectedStr) || expectedStr.includes(actualStr));
         const isInvalid = element.getAttribute && element.getAttribute('aria-invalid') === 'true';
 
-        // Check for visible error message container
+        // Check for visible error message container (supports LinkedIn Easy Apply & standard ATS error nodes)
         const container = (typeof element.closest === 'function')
-            ? element.closest('.form-group, [data-automation-id="formField"], .field, fieldset') || element.parentElement
+            ? element.closest('.fb-dash-form-element, .artdeco-text-input--container, .form-group, [data-automation-id="formField"], .field, fieldset') || element.parentElement
             : element.parentElement;
-        const hasErrorNode = container ? !!container.querySelector('.has-error, .is-invalid, .invalid-feedback, .error-message, [role="alert"]') : false;
+        const errorNode = container ? container.querySelector('.has-error, .is-invalid, .invalid-feedback, .error-message, [role="alert"], .artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element__error-message') : null;
+        const errorText = errorNode ? (errorNode.textContent || errorNode.innerText || '').trim() : '';
 
-        if (matches && !isInvalid && !hasErrorNode) {
+        let counterMax = (typeof element.maxLength === 'number' && element.maxLength > 0 && element.maxLength < 100000) ? element.maxLength : 0;
+        let counterOverflow = false;
+        if (container && typeof container.querySelectorAll === 'function') {
+            for (const n of Array.from(container.querySelectorAll('.fb-dash-form-element__character-count, span, p, div'))) {
+                const m = (n.textContent || '').trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+                if (m) {
+                    const cur = parseInt(m[1], 10);
+                    const max = parseInt(m[2], 10);
+                    if (max > 0) counterMax = counterMax ? Math.min(counterMax, max) : max;
+                    if (max > 0 && cur > max) counterOverflow = true;
+                }
+            }
+        }
+        const hasErrorNode = Boolean(errorNode && errorText.length > 0) || Boolean(container?.classList?.contains('fb-dash-form-element--error'));
+
+        if (matches && !isInvalid && !hasErrorNode && !counterOverflow) {
             return { verified: true, actual: actualStr };
         }
 
         // Self-Correction Fallback Loop
-        console.warn(`[AgentOrchestrator] ⚠️ Verification flag on "${field.label}". Attempting self-correction...`);
+        console.warn(`[AgentOrchestrator] ⚠️ Verification flag on "${field.label}" (err="${errorText}"). Attempting intelligent self-correction...`);
         this.cursor.setStatus(`Validating: ${field.label || 'Field'}...`, '🔧', 'moving');
 
         let correctedVal = expectedAnswer;
@@ -1053,6 +1069,26 @@ class AutonomousAgentOrchestrator {
             } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(dStr)) {
                 const [m, d, y] = dStr.split('/');
                 correctedVal = `${y}-${m}-${d}`;
+            }
+        } else if (this.brain && (isInvalid || hasErrorNode || counterOverflow || type === 'number')) {
+            if (typeof this.brain.resolveValidationRepair === 'function') {
+                const repairRes = await this.brain.resolveValidationRepair(field.label || '', expectedAnswer, {
+                    errorText,
+                    maxLength: counterMax,
+                    type,
+                    element
+                });
+                if (repairRes && repairRes.value !== null && repairRes.value !== undefined) {
+                    correctedVal = repairRes.value;
+                }
+            } else if (typeof this.brain.deriveNumericOrShortFallback === 'function') {
+                correctedVal = this.brain.deriveNumericOrShortFallback(field.label || '', expectedAnswer, {
+                    errorText,
+                    maxLength: counterMax,
+                    forceNumeric: isInvalid || hasErrorNode,
+                    isNumeric: type === 'number' || isInvalid || hasErrorNode,
+                    element
+                });
             }
         }
 
@@ -2264,6 +2300,15 @@ class AutonomousAgentOrchestrator {
         if (/\b(branch|speciali[sz]ation)\b/i.test(label) && v.split(/\s+/).length > 8) {
             return true;
         }
+        // 4. Gender words inside non-gender fields (e.g. "Male" inside "Other social network")
+        if (!/\b(gender|sex)\b/i.test(label) && /^(male|female|non-binary|man|woman|decline to self-identify|prefer not to say)$/i.test(v)) {
+            return true;
+        }
+        // 5. Narrative essay inside Location, City, Social Network, or URL fields
+        if (/\b(present\s*location|current\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|social\s*network|social\s*media|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label) &&
+            (v.length > 85 || v.split(/\s+/).length > 10 || /with a proven track record|i bring rigorous|i am excited to apply/i.test(v))) {
+            return true;
+        }
         return false;
     }
 
@@ -2273,6 +2318,18 @@ class AutonomousAgentOrchestrator {
     extractPageContext() {
         let jobTitle = '';
         let company = '';
+
+        // 1. Hosted ATS URL slug extraction (Ashby, Lever, Greenhouse, Workable, SmartRecruiters)
+        if (typeof window !== 'undefined' && window.location) {
+            const host = (window.location.hostname || '').toLowerCase();
+            const pathParts = (window.location.pathname || '').split('/').filter(Boolean);
+            if (/ashbyhq\.com|greenhouse\.io|lever\.co|workable\.com|smartrecruiters\.com/i.test(host) && pathParts.length >= 1) {
+                const slug = pathParts[0].replace(/[-_]+/g, ' ').trim();
+                if (slug && !/^(jobs|apply|careers|v\d+)$/i.test(slug)) {
+                    company = slug.replace(/\b\w/g, (c) => c.toUpperCase());
+                }
+            }
+        }
 
         // Try h1 or Google Forms title heading
         const h1 = document.querySelector('h1, [role="heading"][aria-level="1"], .F9yp7e');
@@ -2286,10 +2343,10 @@ class AutonomousAgentOrchestrator {
 
         // Parse "Role Application – Company" or "Role at Company"
         if (jobTitle) {
-            const sepMatch = jobTitle.match(/^(.+?)\s+(?:application\s*[-–—|@]\s*|[-–—|@]\s*|at\s+)(.+)$/i);
+            const sepMatch = jobTitle.match(/^(.+?)\s+(?:application\s*[-–—|@]\s*|at\s+)(.+)$/i);
             if (sepMatch) {
                 jobTitle = sepMatch[1].replace(/\bapplication\b/i, '').trim();
-                company = sepMatch[2].trim();
+                if (!company) company = sepMatch[2].trim();
             }
         }
 

@@ -153,13 +153,18 @@ class PersonalAgentBrain {
                 current_company: pickVal('current_company', 'currentCompany', 'company', 'employer'),
                 years_of_experience: pickVal('years_of_experience', 'yearsOfExperience', 'yearsExperience', 'experience_years', 'experience'),
                 notice_period: pickVal('notice_period', 'noticePeriod', 'availability') || 'Immediately',
-                expected_salary: pickVal('expected_salary', 'expectedSalary', 'salary', 'currentSalary'),
+                current_salary: pickVal('current_salary', 'currentSalary', 'currentCTC', 'current_ctc'),
+                expected_salary: pickVal('expected_salary', 'expectedSalary', 'salary', 'expectedCTC', 'expected_ctc'),
+                hourly_rate: pickVal('hourly_rate', 'hourlyRate', 'target_hourly'),
+                willing_to_relocate: pickVal('willing_to_relocate', 'willingToRelocate', 'relocate') || 'Yes',
                 skills: pickVal('skills', 'skill_list', 'technicalSkills'),
                 
                 // Education
                 degree: pickVal('degree', 'highest_degree', 'education', 'highestEducation', 'qualification'),
+                branch: pickVal('branch', 'major', 'specialization'),
                 university: pickVal('university', 'college', 'school', 'institution'),
                 graduation_year: pickVal('graduation_year', 'graduationYear', 'gradYear'),
+                gpa: pickVal('gpa', 'cgpa'),
                 
                 // Legal & Work Auth
                 work_authorization: pickVal('work_authorization', 'workAuthorization', 'authorized_to_work', 'visaStatus') || 'Yes',
@@ -170,7 +175,17 @@ class PersonalAgentBrain {
                 answer_why_company: pickVal('answer_why_company', 'why_company', 'why_interested', 'whyInterested'),
                 answer_hire_you: pickVal('answer_hire_you', 'hire_you', 'key_strength', 'keyStrength'),
                 key_strength: pickVal('key_strength', 'keyStrength', 'strength'),
-                why_interested: pickVal('why_interested', 'whyInterested', 'interest')
+                why_interested: pickVal('why_interested', 'whyInterested', 'interest'),
+
+                // Dynamic Learned / Custom Candidate Details (shown & editable permanently in Profile)
+                customFields: Object.assign(
+                    {},
+                    legacyProfile?.customFields || {},
+                    sessionProfile?.customFields || {},
+                    dbProfile?.customFields || {},
+                    userModelProfile?.customFields || {},
+                    autoProfile?.customFields || {}
+                )
             };
 
             // Auto-detect Country and Country Code
@@ -519,8 +534,22 @@ class PersonalAgentBrain {
      */
     isOpenEndedNarrativeQuestion(cleanLabel, fieldData = {}) {
         const label = (cleanLabel || '').trim();
-        // Screening & short numeric questions (Yes/No, N/A, years of experience) are NOT open-ended essays
-        if (/\b(if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|ever\s*worked\s*for|previously\s*(?:worked|employed)|essential\s*functions\s*of\s*the\s*position|authorized\s*to\s*work|eligib(?:le)?\s*to\s*work|require.*sponsorship|how\s*many\s*years|years\s*of\s*(?:work\s*)?experience)\b/i.test(label)) {
+        const maxLen = parseInt(fieldData?.maxLength || fieldData?.element?.maxLength || 0, 10);
+
+        // Short inputs, numeric inputs, and duration/salary/notice questions are NEVER open-ended essays
+        if (
+            fieldData.isNumeric ||
+            fieldData.type === 'number' ||
+            fieldData.inputMode === 'numeric' ||
+            fieldData.inputMode === 'decimal' ||
+            /[0-9]|\\d/.test(fieldData.pattern || '') ||
+            (maxLen > 0 && maxLen <= 25)
+        ) {
+            return false;
+        }
+
+        // Screening & short numeric/duration/location/social questions are NEVER open-ended essays
+        if (/\b(if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|ever\s*worked\s*for|previously\s*(?:worked|employed)|essential\s*functions\s*of\s*the\s*position|authorized\s*to\s*work|eligib(?:le)?\s*to\s*work|require.*sponsorship|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing|working)|years?\s*(?:of\s*)?(?:work\s*)?experience|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)|notice\s*period|hourly\s*rate|cgpa|gpa|percentage|present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|\baddress\b|postal|zip|pin\s*code|social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label)) {
             return false;
         }
         if (fieldData.type === 'textarea' || (fieldData.element && fieldData.element.tagName === 'TEXTAREA')) {
@@ -533,6 +562,417 @@ class PersonalAgentBrain {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Extract a clean numeric experience duration (e.g. "2") from profile / resume
+     */
+    extractExperienceNumber(label = '', options = {}) {
+        const { allowDecimal = false, minVal = 0, maxVal = 99 } = options;
+        const p = this.profile || {};
+        const q = String(label || '').toLowerCase();
+
+        let num = NaN;
+        const rawYoe = String(p.years_of_experience || p.yearsOfExperience || '');
+        const yoeMatch = rawYoe.match(/(\d+(?:\.\d+)?)/);
+        if (yoeMatch) {
+            num = parseFloat(yoeMatch[1]);
+        }
+
+        // Fallback: compute from resumeData experience dates if profile lacks YOE
+        if (isNaN(num) && Array.isArray(this.resumeData?.experience) && this.resumeData.experience.length > 0) {
+            let minYear = new Date().getFullYear();
+            let foundYear = false;
+            for (const exp of this.resumeData.experience) {
+                const start = String(exp?.startDate || exp?.dates || '');
+                const ym = start.match(/\b(19\d{2}|20\d{2})\b/);
+                if (ym) {
+                    const y = parseInt(ym[1], 10);
+                    if (y < minYear) {
+                        minYear = y;
+                        foundYear = true;
+                    }
+                }
+            }
+            if (foundYear) {
+                num = Math.max(1, new Date().getFullYear() - minYear);
+            }
+        }
+
+        if (isNaN(num) || num <= 0) {
+            num = 2; // Sensible non-zero candidate default
+        }
+
+        // Convert to months if the prompt explicitly asks in months
+        if (/\bhow\s*many\s*months\b|\bin\s*months\b/i.test(q) && num < 10) {
+            num = Math.round(num * 12);
+        }
+
+        if (!allowDecimal) {
+            num = Math.max(1, Math.round(num));
+        }
+        if (typeof minVal === 'number' && !isNaN(minVal) && num < minVal) num = minVal;
+        if (typeof maxVal === 'number' && !isNaN(maxVal) && num > maxVal) num = maxVal;
+        return String(num);
+    }
+
+    /**
+     * Intelligently convert any rejected text or numeric-constrained field into a valid numeric or concise value
+     */
+    deriveNumericOrShortFallback(label = '', currentValue = '', constraintOpts = {}) {
+        const q = String(label || '').toLowerCase();
+        const err = String(constraintOpts.errorText || '').toLowerCase();
+        const p = this.profile || {};
+        const maxLen = parseInt(constraintOpts.maxLength || constraintOpts.element?.maxLength || 0, 10);
+
+        // Parse numeric bounds from LinkedIn validation text e.g. "between 0 and 99" or "larger than 0.0"
+        let minVal = 0;
+        let maxVal = Infinity;
+        const rangeMatch = err.match(/between\s+(\d+(?:\.\d+)?)\s+and\s+(\d+(?:\.\d+)?)/i);
+        if (rangeMatch) {
+            minVal = parseFloat(rangeMatch[1]);
+            maxVal = parseFloat(rangeMatch[2]);
+        }
+        const allowDecimal = /decimal/i.test(err) || constraintOpts.inputMode === 'decimal';
+        const requiresNumeric = Boolean(
+            constraintOpts.forceNumeric ||
+            constraintOpts.isNumeric ||
+            constraintOpts.type === 'number' ||
+            constraintOpts.inputMode === 'numeric' ||
+            constraintOpts.inputMode === 'decimal' ||
+            /[0-9]|\\d/.test(constraintOpts.pattern || '') ||
+            /whole\s*number|decimal\s*number|numeric|digits?\s*only|enter\s*a\s*number|invalid\s*input|valid\s*number/i.test(err)
+        );
+
+        const fitLength = (str) => {
+            const s = String(str ?? '').trim();
+            if (maxLen > 0 && s.length > maxLen) {
+                return s.slice(0, maxLen).trim();
+            }
+            return s;
+        };
+
+        // 1. Experience / Duration / "How long..." / "How many years..." / "Coding in X"
+        if (/\b(how\s*long|how\s*many\s*(?:years|months)|years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*experience|yoe|coding\s*in|programming\s*in|experience\s*(?:with|in))\b/i.test(q)) {
+            const expNum = this.extractExperienceNumber(q, {
+                allowDecimal,
+                minVal: Math.max(0, minVal),
+                maxVal: isFinite(maxVal) ? maxVal : 99
+            });
+            return fitLength(expNum);
+        }
+
+        // 2. Salary / Expected CTC / Compensation / Remuneration / Hourly Rate
+        if (/\b(salary|ctc|compensation|remuneration|pay|stipend|hourly|package|wage)\b/i.test(q)) {
+            // Check if explicitly asking in LPA / Lakhs (or small max range <= 100 or tiny maxLength <= 3)
+            const isCurrentSalaryQ = /\bcurrent\s*(?:salary|ctc|compensation|pay|package)\b|\bpresent\s*(?:salary|ctc)\b/i.test(q);
+            const profSalary = isCurrentSalaryQ
+                ? String(p.current_salary || p.currentCTC || currentValue || '')
+                : String(p.expected_salary || p.expectedSalary || currentValue || '');
+            const digitsMatch = profSalary.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
+
+            // Check if hourly rate
+            if (/\bhourly|per\s*hour\b/i.test(q)) {
+                const hr = (digitsMatch && parseFloat(digitsMatch[1]) <= 500) ? digitsMatch[1] : '45';
+                return fitLength(hr);
+            }
+
+            // Check if explicitly asking in LPA / Lakhs (or small max range <= 100 or tiny maxLength <= 3)
+            const isLpaOrLakhs = /\blpa\b|\blakhs?\b|\blacs?\b/i.test(q) || (isFinite(maxVal) && maxVal <= 200) || (maxLen > 0 && maxLen <= 3);
+            if (isLpaOrLakhs) {
+                let lpaNum = digitsMatch ? parseFloat(digitsMatch[1]) : (isCurrentSalaryQ ? 4 : 6);
+                if (lpaNum >= 100000) lpaNum = Math.round(lpaNum / 100000);
+                else if (lpaNum >= 1000) lpaNum = Math.round(lpaNum / 100000) || (isCurrentSalaryQ ? 4 : 6);
+                if (lpaNum < minVal) lpaNum = minVal;
+                if (isFinite(maxVal) && lpaNum > maxVal) lpaNum = maxVal;
+                return fitLength(String(Math.round(lpaNum)));
+            }
+
+            // Full annual numeric salary
+            if (digitsMatch && parseFloat(digitsMatch[1]) > 0) {
+                let num = parseFloat(digitsMatch[1]);
+                if (/lpa|lakh|lac/i.test(profSalary) && num < 200) {
+                    num = num * 100000;
+                }
+                if (num < minVal) num = minVal;
+                if (isFinite(maxVal) && num > maxVal) num = maxVal;
+                const cleanNum = String(Math.round(num));
+                if (!maxLen || cleanNum.length <= maxLen) {
+                    return cleanNum;
+                }
+            }
+
+            const isIndia = /india|\binr\b|rupee|₹/i.test(`${p.country || ''} ${q}`);
+            let defaultSalary = isIndia ? (isCurrentSalaryQ ? '400000' : '600000') : (isCurrentSalaryQ ? '65000' : '80000');
+            if (maxLen > 0 && defaultSalary.length > maxLen) {
+                defaultSalary = (isCurrentSalaryQ ? '40000' : '60000').slice(0, maxLen) || '6';
+            }
+            return fitLength(defaultSalary);
+        }
+
+        // 3. Notice Period / Availability / Joining Days
+        if (/\b(notice|availability|joining\s*(?:time|days)|how\s*soon|start\s*in)\b/i.test(q)) {
+            const rawNotice = String(p.notice_period || currentValue || 'Immediately').toLowerCase();
+            let days = '0';
+            const monthMatch = rawNotice.match(/(\d+)\s*month/i);
+            const weekMatch = rawNotice.match(/(\d+)\s*week/i);
+            const dayMatch = rawNotice.match(/(\d+)\s*day/i);
+            const bareNum = rawNotice.match(/^\s*(\d+)\s*$/);
+
+            if (monthMatch) days = String(parseInt(monthMatch[1], 10) * 30);
+            else if (weekMatch) days = String(parseInt(weekMatch[1], 10) * 7);
+            else if (dayMatch) days = dayMatch[1];
+            else if (bareNum) days = bareNum[1];
+            else if (/immediate|now|none|zero/i.test(rawNotice)) days = '0';
+            else days = '15';
+
+            if (requiresNumeric) {
+                let dNum = parseInt(days, 10);
+                if (dNum < minVal) dNum = minVal;
+                if (isFinite(maxVal) && dNum > maxVal) dNum = maxVal;
+                return fitLength(String(dNum));
+            }
+            return maxLen > 0 && maxLen < 12 ? fitLength(days) : fitLength('Immediate');
+        }
+
+        // 4. Academic Score (CGPA / GPA / Percentage)
+        if (/\b(cgpa|gpa|grade\s*point)\b/i.test(q)) {
+            const rawGpa = String(p.cgpa || p.gpa || currentValue || '8.5');
+            const m = rawGpa.match(/(\d+(?:\.\d+)?)/);
+            return fitLength(m ? m[1] : '8.5');
+        }
+        if (/\b(percentage|percent|marks)\b/i.test(q)) {
+            const rawPct = String(p.percentage || currentValue || '85');
+            const m = rawPct.match(/(\d+(?:\.\d+)?)/);
+            return fitLength(m ? m[1] : '85');
+        }
+
+        // 5. Graduation / Passing Year
+        if (/\b(graduation\s*year|grad\s*year|passing\s*year|completion\s*year|year\s*of\s*(?:passing|completion))\b/i.test(q)) {
+            const yr = String(p.graduation_year || '2025').match(/\b((?:19|20)\d{2})\b/)?.[1] || '2025';
+            return fitLength(yr);
+        }
+
+        // 6. Generic numeric extraction or fallback when text failed numeric validation
+        if (requiresNumeric) {
+            const existingNum = String(currentValue || '').replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
+            if (existingNum) {
+                let valNum = parseFloat(existingNum[1]);
+                if (valNum < minVal) valNum = minVal;
+                if (isFinite(maxVal) && valNum > maxVal) valNum = maxVal;
+                return fitLength(allowDecimal ? String(valNum) : String(Math.round(valNum)));
+            }
+            const fallbackNum = minVal > 0 ? minVal : (isFinite(maxVal) && maxVal < 2 ? maxVal : 2);
+            return fitLength(String(fallbackNum));
+        }
+
+        // 7. Length constraint truncation without numeric requirement
+        if (maxLen > 0 && String(currentValue || '').length > maxLen) {
+            const sliced = String(currentValue).slice(0, maxLen);
+            const lastSpace = sliced.lastIndexOf(' ');
+            return (lastSpace > maxLen * 0.5 ? sliced.slice(0, lastSpace) : sliced).trim();
+        }
+
+        return currentValue;
+    }
+
+    /**
+     * Vice-versa fallback: convert a rejected integer/numeric value into clean concise TEXT
+     */
+    deriveTextFallback(label = '', rejectedNum = '', constraintOpts = {}) {
+        const q = String(label || '').toLowerCase();
+        const p = this.profile || {};
+        const maxLen = parseInt(constraintOpts.maxLength || constraintOpts.element?.maxLength || 0, 10);
+
+        const fit = (str) => {
+            const s = String(str ?? '').trim();
+            if (maxLen > 0 && s.length > maxLen) {
+                const sliced = s.slice(0, maxLen);
+                const lastSpace = sliced.lastIndexOf(' ');
+                return (lastSpace > maxLen * 0.5 ? sliced.slice(0, lastSpace) : sliced).trim();
+            }
+            return s;
+        };
+
+        if (/\b(how\s*long|how\s*many\s*(?:years|months)|years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*experience|yoe|coding\s*in|programming\s*in)\b/i.test(q)) {
+            const n = String(rejectedNum || '').match(/\d+/)?.[0] || this.extractExperienceNumber(q);
+            const unit = /\bmonths?\b/i.test(q) ? 'months' : 'years';
+            const phrase = (maxLen > 0 && maxLen < 8) ? `${n} yrs` : `${n} ${unit}`;
+            return fit(phrase);
+        }
+
+        if (/\b(notice|availability|joining|how\s*soon|start\s*in)\b/i.test(q)) {
+            const np = (p.notice_period && !/^\d+$/.test(String(p.notice_period).trim())) ? p.notice_period : 'Immediate';
+            return fit(maxLen > 0 && maxLen < 10 ? 'Immediate' : np);
+        }
+
+        if (/\b(salary|ctc|compensation|remuneration|pay|stipend|hourly|package)\b/i.test(q)) {
+            if (p.expected_salary && !/^\d+$/.test(String(p.expected_salary).trim())) {
+                return fit(p.expected_salary);
+            }
+            const isIndia = /india|\binr\b|rupee|₹/i.test(`${p.country || ''} ${q}`);
+            const rawNum = parseFloat(String(rejectedNum || '').replace(/,/g, ''));
+            if (isIndia && !isNaN(rawNum) && rawNum >= 100000) {
+                return fit(`${Math.round(rawNum / 100000)} LPA`);
+            }
+            return fit(maxLen > 0 && maxLen < 12 ? 'Negotiable' : 'Open to negotiate');
+        }
+
+        if (/\b(cgpa|gpa)\b/i.test(q)) {
+            const n = String(rejectedNum || p.cgpa || p.gpa || '8.5').match(/\d+(?:\.\d+)?/)?.[0] || '8.5';
+            return fit(`${n} CGPA`);
+        }
+
+        if (/\b(city|location|town)\b/i.test(q)) return fit(p.city || 'Remote');
+        if (/\b(title|role|designation)\b/i.test(q)) return fit(p.current_title || 'Software Engineer');
+        if (/\b(company|employer)\b/i.test(q)) return fit(p.current_company || 'Independent');
+        if (/\b(skill|stack|tech)\b/i.test(q)) return fit(p.skills || 'JavaScript, Python');
+
+        return fit('Yes');
+    }
+
+    /**
+     * Bidirectional Validation Error Recovery powered by Cloudflare AI Worker + deterministic fallback:
+     * - If previous input was TEXT and field rejected it -> replace with INT (numeric)
+     * - If previous input was INT and field rejected it -> replace with concise TEXT (vice versa)
+     */
+    async resolveValidationRepair(label = '', attemptedVal = '', errorInfo = {}) {
+        const currentStr = String(attemptedVal ?? '').trim();
+        const err = String(errorInfo.errorText || '').toLowerCase();
+        const maxLen = parseInt(errorInfo.maxLength || errorInfo.element?.maxLength || 0, 10);
+
+        const wasNumeric = /^\s*-?\d+(?:\.\d+)?\s*$/.test(currentStr);
+        const explicitlyNumericErr = /whole\s*number|integer|decimal\s*number|numeric|digits?\s*only|enter\s*a\s*number|valid\s*number|between\s+\d+\s+and\s+\d+/i.test(err) ||
+            errorInfo.type === 'number' || errorInfo.inputMode === 'numeric' || errorInfo.inputMode === 'decimal';
+        const explicitlyTextErr = /letters?\s*only|alphabet|text\s*only|must\s*contain\s*letters|invalid\s*characters.*number|not\s*a\s*valid\s*(?:name|text|word)/i.test(err);
+
+        let targetType;
+        if (explicitlyNumericErr) targetType = 'int';
+        else if (explicitlyTextErr) targetType = 'text';
+        else if (wasNumeric) targetType = 'text'; // Entered INT and field rejected it -> flip to TEXT
+        else targetType = 'int'; // Entered TEXT and field rejected it -> flip to INT
+
+        // 1. Try Cloudflare AI Worker FIRST (completeWithCloudflare or configured llmClient)
+        if (this.llmClient) {
+            const hasCloudflareConfig = Boolean(
+                this.llmClient.cfWorkerUrl ||
+                (this.llmClient.cfAccountId && this.llmClient.cfApiToken) ||
+                this.llmClient.backendProxyUrl ||
+                this.llmClient.provider === 'cloudflare'
+            );
+
+            if (hasCloudflareConfig) {
+                try {
+                    const p = this.profile || {};
+                    const sysPrompt = `You are a precision ATS form validation repair agent.
+A form input rejected the previous value with a validation error.
+Respond with ONLY the exact fixed replacement value—no quotes, no explanation, no punctuation padding.`;
+
+                    const typeInstruction = targetType === 'int'
+                        ? `Previous TEXT was rejected. Output ONLY a pure INTEGER or DECIMAL number (digits only, e.g. 2, 0, 600000).`
+                        : `Previous NUMBER/INTEGER ("${currentStr}") was rejected. Output ONLY concise natural TEXT (e.g. "2 years", "Immediate", "Negotiable", "6 LPA") within character limits.`;
+
+                    const userPrompt = `Field Label: "${label}"
+Rejected Value: "${currentStr}"
+Validation Error: "${errorInfo.errorText || 'Invalid input / wrong input type'}"
+Max Characters: ${maxLen > 0 ? maxLen : 'unspecified'}
+Required Action: ${typeInstruction}
+
+Candidate Data:
+- Experience: ${p.years_of_experience || '2'} years
+- Notice Period: ${p.notice_period || 'Immediately'}
+- Expected Salary: ${p.expected_salary || 'competitive'}
+- Country: ${p.country || 'India'}
+- Title: ${p.current_title || 'Software Engineer'}
+- Skills: ${p.skills || ''}
+
+Exact replacement value:`;
+
+                    let aiVal = null;
+                    if (typeof this.llmClient.completeWithCloudflare === 'function') {
+                        aiVal = await this.llmClient.completeWithCloudflare(sysPrompt, userPrompt, { timeoutMs: 3500 });
+                    }
+                    if (!aiVal && typeof this.llmClient.complete === 'function') {
+                        aiVal = await this.llmClient.complete(sysPrompt, userPrompt);
+                    }
+
+                    if (aiVal && typeof aiVal === 'string') {
+                        let cleaned = aiVal.trim().replace(/^["'`]|["'`]$/g, '').replace(/\.$/, '').trim();
+                        if (cleaned && !/unknown/i.test(cleaned)) {
+                            if (targetType === 'int') {
+                                const numMatch = cleaned.replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)/);
+                                if (numMatch) {
+                                    const numOut = numMatch[1];
+                                    if ((!maxLen || numOut.length <= maxLen) && numOut !== currentStr) {
+                                        return { value: numOut, source: 'cloudflare_ai_worker_int', targetType: 'int' };
+                                    }
+                                }
+                            } else {
+                                if (maxLen > 0 && cleaned.length > maxLen) {
+                                    cleaned = cleaned.slice(0, maxLen).trim();
+                                }
+                                if (cleaned.length > 0 && cleaned !== currentStr && !/^\d+$/.test(cleaned)) {
+                                    return { value: cleaned, source: 'cloudflare_ai_worker_text', targetType: 'text' };
+                                }
+                            }
+                        }
+                    }
+                } catch (cfErr) {
+                    console.warn('[PersonalAgentBrain] Cloudflare AI validation repair fallback:', cfErr.message);
+                }
+            }
+        }
+
+        // 2. Deterministic Bidirectional Fallback
+        if (targetType === 'int') {
+            const intVal = this.deriveNumericOrShortFallback(label, currentStr, {
+                ...errorInfo,
+                forceNumeric: true,
+                isNumeric: true,
+                maxLength: maxLen
+            });
+            return { value: intVal, source: 'deterministic_int_fallback', targetType: 'int' };
+        } else {
+            const textVal = this.deriveTextFallback(label, currentStr, {
+                ...errorInfo,
+                maxLength: maxLen
+            });
+            return { value: textVal, source: 'deterministic_text_fallback', targetType: 'text' };
+        }
+    }
+
+    /**
+     * Enforce numeric and character-length field constraints across all resolution tiers
+     */
+    applyFieldConstraints(val, cleanLabel, fieldData = {}) {
+        if (val === null || val === undefined) return val;
+        let str = String(val).trim();
+        if (!str) return str;
+
+        const maxLen = parseInt(fieldData?.maxLength || fieldData?.element?.maxLength || 0, 10);
+        const isNumericField = Boolean(
+            fieldData.forceNumeric ||
+            fieldData.isNumeric ||
+            fieldData.type === 'number' ||
+            fieldData.inputMode === 'numeric' ||
+            fieldData.inputMode === 'decimal' ||
+            /[0-9]|\\d/.test(fieldData.pattern || '')
+        );
+        const isDurationOrCountQ = /\b(how\s*long\s*(?:have\s*you\s*been|did\s*you)|how\s*many\s*(?:years|months)|years?\s*(?:of\s*)?(?:work\s*)?experience|yoe)\b/i.test(cleanLabel || '');
+
+        if (isNumericField && !/^\s*-?\d+(?:\.\d+)?\s*$/.test(str)) {
+            return this.deriveNumericOrShortFallback(cleanLabel, str, { ...fieldData, forceNumeric: true, maxLength: maxLen });
+        }
+
+        if (isDurationOrCountQ && (str.split(/\s+/).length > 2 || str.length > 15)) {
+            return this.deriveNumericOrShortFallback(cleanLabel, str, { ...fieldData, forceNumeric: true, maxLength: maxLen });
+        }
+
+        if (maxLen > 0 && str.length > maxLen) {
+            return this.deriveNumericOrShortFallback(cleanLabel, str, { ...fieldData, maxLength: maxLen });
+        }
+
+        return str;
     }
 
     /**
@@ -612,9 +1052,31 @@ class PersonalAgentBrain {
             return false;
         }
 
-        // 3. Reject non-numeric text in strictly numeric / year / CGPA / stipend fields
-        const isNumericField = /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|completion\s*year|stipend|hourly\s*(?:rate|compensation)|expected\s*salary|expected\s*ctc)\b/i.test(label) || fieldData.type === 'number';
+        // 3. Reject non-numeric text (or long prose essays) in numeric / salary / year / CGPA / stipend fields
+        const isSalaryField = /\b(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)\b/i.test(label);
+        const isNumericField = /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|completion\s*year|stipend|hourly\s*(?:rate|compensation))\b/i.test(label) || isSalaryField || fieldData.type === 'number';
         if (isNumericField && !/\d/.test(str)) {
+            return false;
+        }
+        if (isSalaryField && (str.length > 25 || str.split(/\s+/).length > 4)) {
+            return false;
+        }
+
+        // 4. Reject gender strings (e.g. "Male"/"Female") inside non-gender fields (such as Other social network, Location, etc.)
+        const isGenderQ = /\b(gender|sex)\b/i.test(label);
+        if (!isGenderQ && /^(male|female|non-binary|man|woman|decline to self-identify|prefer not to say)$/i.test(str)) {
+            return false;
+        }
+
+        // 5. Reject essay/prose strings inside Location, Address, Social Network, or URL fields
+        const isShortStructuredField = /\b(present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|address|social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label);
+        if (isShortStructuredField && (str.length > 85 || str.split(/\s+/).length > 10 || /with a proven track record|i bring rigorous|i am excited to apply|specializing in/i.test(str))) {
+            return false;
+        }
+
+        // 6. Require URL / link / social handle shape on Social / URL fields (reject random words)
+        const isSocialOrUrlField = /\b(social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label) || fieldData.type === 'url';
+        if (isSocialOrUrlField && !/(https?:\/\/|www\.|github\.com|linkedin\.com|x\.com|twitter\.com|\.[a-z]{2,}\/|^@[a-z0-9_.-]+$)/i.test(str)) {
             return false;
         }
 
@@ -650,7 +1112,8 @@ class PersonalAgentBrain {
         if (cacheKey && this.answerCache.has(cacheKey)) {
             const cached = this.answerCache.get(cacheKey);
             if (this.isValidAnswerForField(cached, cleanLabel || rawLabel, fieldData)) {
-                return { value: cached, source: 'local_qa_cache' };
+                const constrained = this.applyFieldConstraints(cached, cleanLabel || rawLabel, fieldData);
+                return { value: constrained, source: 'local_qa_cache' };
             } else {
                 this.answerCache.delete(cacheKey);
             }
@@ -659,9 +1122,10 @@ class PersonalAgentBrain {
         // 1. Level 1: Deterministic Exact Match (from unified database/profile)
         const deterministicVal = this.getDeterministicValue(rawLabel, intent, fieldData);
         if (deterministicVal !== null && deterministicVal !== undefined && String(deterministicVal).trim() !== '') {
-            if (this.isValidAnswerForField(deterministicVal, cleanLabel || rawLabel, fieldData)) {
-                if (cacheKey) this.answerCache.set(cacheKey, deterministicVal);
-                return { value: deterministicVal, source: 'deterministic_profile' };
+            const constrained = this.applyFieldConstraints(deterministicVal, cleanLabel || rawLabel, fieldData);
+            if (this.isValidAnswerForField(constrained, cleanLabel || rawLabel, fieldData)) {
+                if (cacheKey) this.answerCache.set(cacheKey, constrained);
+                return { value: constrained, source: 'deterministic_profile' };
             }
         }
 
@@ -669,8 +1133,9 @@ class PersonalAgentBrain {
         if (this.contextGraphEngine) {
             const graphMatch = this.contextGraphEngine.findBestAnswer(cleanLabel || rawLabel, intent);
             if (graphMatch && this.isValidAnswerForField(graphMatch.answer, cleanLabel || rawLabel, fieldData)) {
-                if (cacheKey) this.answerCache.set(cacheKey, graphMatch.answer);
-                return { value: graphMatch.answer, source: 'user_context_graph' };
+                const constrained = this.applyFieldConstraints(graphMatch.answer, cleanLabel || rawLabel, fieldData);
+                if (cacheKey) this.answerCache.set(cacheKey, constrained);
+                return { value: constrained, source: 'user_context_graph' };
             }
         }
 
@@ -685,15 +1150,17 @@ class PersonalAgentBrain {
         // 3. Level 3: Check AI Memory / Previously Answered Questions from DB (protected against boilerplate & 1-word stubs)
         const memoryAnswer = this.findInMemory(cleanLabel || rawLabel);
         if (memoryAnswer && this.isValidAnswerForField(memoryAnswer, cleanLabel || rawLabel, fieldData)) {
-            if (cacheKey) this.answerCache.set(cacheKey, memoryAnswer);
-            return { value: memoryAnswer, source: 'ai_memory' };
+            const constrained = this.applyFieldConstraints(memoryAnswer, cleanLabel || rawLabel, fieldData);
+            if (cacheKey) this.answerCache.set(cacheKey, constrained);
+            return { value: constrained, source: 'ai_memory' };
         }
 
         // 4. Level 4: Semantic Synonym Map (Zero-API local lookup for short profile fields ONLY)
         const semanticMapMatch = this.matchSemanticSynonym(cleanLabel || rawLabel, fieldData);
         if (semanticMapMatch && this.isValidAnswerForField(semanticMapMatch, cleanLabel || rawLabel, fieldData)) {
-            if (cacheKey) this.answerCache.set(cacheKey, semanticMapMatch);
-            return { value: semanticMapMatch, source: 'local_semantic_map' };
+            const constrained = this.applyFieldConstraints(semanticMapMatch, cleanLabel || rawLabel, fieldData);
+            if (cacheKey) this.answerCache.set(cacheKey, constrained);
+            return { value: constrained, source: 'local_semantic_map' };
         }
 
         // 5. Level 5: Candidate Question Reasoning Engine ("Most Deserving Candidate")
@@ -701,8 +1168,9 @@ class PersonalAgentBrain {
         // dynamic resume-grounded synthesis (SmartAnswerEngine), or interactive user guidance.
         const candidateAnswer = await this.generateCandidateAnswer(fieldData, cleanLabel || rawLabel, context);
         if (candidateAnswer && candidateAnswer.value) {
-            if (cacheKey) this.answerCache.set(cacheKey, candidateAnswer.value);
-            return candidateAnswer;
+            const constrained = this.applyFieldConstraints(candidateAnswer.value, cleanLabel || rawLabel, fieldData);
+            if (cacheKey) this.answerCache.set(cacheKey, constrained);
+            return { ...candidateAnswer, value: constrained };
         }
 
         return { value: null, source: 'unresolved' };
@@ -732,7 +1200,7 @@ class PersonalAgentBrain {
             { keys: ['university'], synonyms: ['university', 'college', 'school', 'alma mater', 'institution'] },
             { keys: ['current_company'], synonyms: ['current company', 'current employer', 'present company'] },
             ...(!isNonPersonNameQ ? [{ keys: ['full_name'], synonyms: ['full name', 'applicant name', 'candidate name', 'full legal name', 'your name'] }] : []),
-            { keys: ['city', 'street_address'], synonyms: ['city', 'current city', 'reside in', 'street address', 'current location', 'town'] },
+            { keys: ['city', 'street_address'], synonyms: ['city', 'current city', 'reside in', 'street address', 'current location', 'present location', 'your location', 'location', 'town'] },
             { keys: ['years_of_experience'], synonyms: ['years of experience', 'years experience', 'total experience', 'yoe', 'how many years'] },
             { keys: ['current_title'], synonyms: ['current title', 'job title', 'designation', 'current role', 'current position'] },
             { keys: ['notice_period'], synonyms: ['notice period', 'earliest start date', 'how soon can you join', 'availability date'] },
@@ -742,6 +1210,7 @@ class PersonalAgentBrain {
             { keys: ['degree'], synonyms: ['highest degree', 'degree', 'highest education'] },
             { keys: ['resume_url'], synonyms: ['resume link', 'cv link', 'curriculum vitae link'] },
             { keys: ['linkedin'], synonyms: ['linkedin'] },
+            { keys: ['github', 'twitter', 'portfolio', 'linkedin'], synonyms: ['other social network', 'social network', 'social media', 'social profile', 'other social', 'other profile', 'social link'] },
             { keys: ['github'], synonyms: ['github', 'github url'] },
             { keys: ['twitter'], synonyms: ['twitter', 'x profile', 'x (fka twitter)', 'twitter profile'] },
             { keys: ['portfolio'], synonyms: ['portfolio', 'personal website', 'website url'] },
@@ -842,13 +1311,14 @@ Candidate Knowledge Base:
 
         // 3. Dynamic Resume-Grounded Synthesizer (Zero-API / Offline RAG)
         // ONLY run narrative essay synthesizer on genuine open-ended narrative questions (never on short factual/date/numeric fields)
-        const isShortFactual = /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|branch|speciali[sz]ation|stipend|hourly\s*(?:rate|compensation)|college|university|school|institution|degree|roll\s*no|enrollment|register\s*number|pan|aadhaar|passport|license|start\s*month|start\s*date)\b/i.test(questionText);
-        const SmartEngine = (!isShortFactual && this.isOpenEndedNarrativeQuestion(questionText, fieldData)) ? getSmartAnswerEngine() : null;
+        const isShortFactual = /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|branch|speciali[sz]ation|stipend|hourly\s*(?:rate|compensation)|college|university|school|institution|degree|roll\s*no|enrollment|register\s*number|pan|aadhaar|passport|license|start\s*month|how\s*long\s*(?:have\s*you\s*been|did\s*you)|how\s*many\s*(?:years|months))\b/i.test(questionText);
+        const allowSmartLogistics = /\b(notice\s*period|earliest\s*start\s*date)\b/i.test(questionText) && !fieldData.isNumeric && !(fieldData.maxLength > 0 && fieldData.maxLength <= 25);
+        const SmartEngine = (!isShortFactual && (this.isOpenEndedNarrativeQuestion(questionText, fieldData) || allowSmartLogistics)) ? getSmartAnswerEngine() : null;
         if (SmartEngine) {
             try {
                 const smartRes = SmartEngine.generate(questionText, this.resumeData, this.profile, context);
                 if (smartRes && smartRes.answer && smartRes.answer.trim().length > 0) {
-                    const dynamicAnswer = smartRes.answer.trim();
+                    const dynamicAnswer = this.applyFieldConstraints(smartRes.answer.trim(), questionText, fieldData);
                     this.saveToMemory(questionText, dynamicAnswer, fieldData);
                     return { value: dynamicAnswer, source: 'smart_candidate_synthesizer' };
                 }
@@ -891,7 +1361,7 @@ Candidate Knowledge Base:
         const idAttr = (fieldData.id || '').toLowerCase();
 
         // Screening questions with explicit instructions (N/A, conditional follow-up, ex-employee, ADA essential functions)
-        if (/if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|referr(?:ed|al)\s*(?:you|by)/i.test(cleanLabel)) {
+        if (/if\s*not\s*(?:type|enter|write)?\s*n\/?a|\bsuggest\s*you\s*apply|\breferr(?:ed|al)\s*(?:you|by)/i.test(cleanLabel)) {
             return p.referred_by || 'N/A';
         }
         if (/if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)/i.test(cleanLabel)) {
@@ -998,10 +1468,27 @@ Candidate Knowledge Base:
         if (/street\s*address|address\s*line\s*1|address\s*1|residential\s*address|home\s*address|current\s*address|(?:^|\b)address\b/i.test(cleanLabel)) {
             return p.street_address || p.address || p.city || null;
         }
-        if (/(?:^|\b)city\b|current\s*city|residing\s*city|town/i.test(cleanLabel)) {
-            let cityVal = p.city || null;
+        if (
+            intent === 'city' ||
+            /(?:^|\b)city\b|current\s*city|residing\s*city|town|present\s*location|current\s*location|your\s*location|where\s*are\s*you\s*(?:currently\s*)?(?:located|based)|residing\s*(?:in|at)|based\s*(?:in|out\s*of)/i.test(cleanLabel) ||
+            (/\blocation\b/i.test(cleanLabel) && !/relocat|preferred\s*location|desired\s*location|work\s*location\s*preference/i.test(cleanLabel))
+        ) {
+            let cityVal = p.city || p.customFields?.['Present Location'] || p.customFields?.['Location'] || '';
             if (cityVal) {
-                cityVal = cityVal.replace(/^(?:technology|engineering|bachelor|master|science|arts|university|college|school|institute)[\s\-_]*/i, '').trim();
+                cityVal = String(cityVal).replace(/^(?:technology|engineering|bachelor|master|science|arts|university|college|school|institute)[\s\-_]*/i, '').trim();
+            }
+            // Extract real city from resume header lines if missing in profile
+            if (!cityVal && this.resumeText) {
+                const topLines = this.resumeText.split('\n').slice(0, 8).join(' ');
+                const cityMatch = topLines.match(/\b(Noida|New Delhi|Delhi|Bengaluru|Bangalore|Mumbai|Hyderabad|Pune|Chennai|Gurugram|Gurgaon|Kolkata|Ahmedabad|San Francisco|New York|Austin|Seattle|Boston|London|Toronto|Dubai)(?:,\s*[A-Za-z\s]+)?\b/i);
+                if (cityMatch) cityVal = cityMatch[0].trim();
+            }
+            if (!cityVal && p.street_address && p.street_address.length <= 60) {
+                cityVal = p.street_address.trim();
+            }
+            const isLocationQuestion = /location/i.test(cleanLabel);
+            if (isLocationQuestion && cityVal && p.country && !cityVal.toLowerCase().includes(p.country.toLowerCase())) {
+                return `${cityVal}, ${p.country}`;
             }
             return cityVal || null;
         }
@@ -1028,6 +1515,16 @@ Candidate Knowledge Base:
         if (intent === 'twitter' || /twitter|\bx\b.*(?:profile|handle|fka|url)|x\s*\(fka\s*twitter\)/i.test(cleanLabel)) {
             return p.twitter || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null) || null;
         }
+        if (
+            intent === 'social_network' ||
+            /other\s*social|social\s*network|social\s*media|social\s*profile|social\s*link|other\s*profile/i.test(cleanLabel)
+        ) {
+            const gh = p.github || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?github\.com\/[a-zA-Z0-9_\-\.]+/i)?.[0] : null);
+            const tw = p.twitter || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null);
+            const port = p.portfolio || p.website;
+            const li = p.linkedin || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_\-\/]+/i)?.[0] : null);
+            return gh || tw || port || li || null;
+        }
         if (intent === 'portfolio' || /portfolio|personal\s*website|website|blog|personal\s*site/i.test(cleanLabel)) {
             return p.portfolio || p.website || p.github || null;
         }
@@ -1036,12 +1533,15 @@ Candidate Knowledge Base:
             if (/github/i.test(cleanLabel)) return p.github;
             if (/linkedin/i.test(cleanLabel)) return p.linkedin;
             if (/twitter|x\s*\(fka/i.test(cleanLabel)) return p.twitter;
+            if (/social/i.test(cleanLabel)) return p.github || p.twitter || p.portfolio || p.linkedin || null;
             if (/portfolio|website/i.test(cleanLabel)) return p.portfolio || p.website;
             return p.portfolio || p.linkedin || p.github || p.resume_url || null;
         }
 
         // --- 5. Gender ---
-        if (intent === 'gender' || /\bgender\b|\bsex\b/i.test(cleanLabel)) {
+        const isExplicitlyGenderLabel = /\bgender\b|\bsex\b/i.test(cleanLabel);
+        const isConflictingNoun = /\b(social|network|link|url|location|city|company|title|experience|salary|other\s+(?:social|link|profile|info|detail))\b/i.test(cleanLabel);
+        if (isExplicitlyGenderLabel || (intent === 'gender' && !isConflictingNoun)) {
             return p.gender || 'Male';
         }
 
@@ -1057,7 +1557,7 @@ Candidate Knowledge Base:
 
         // --- 6.5 Screening & Candidate Eligibility ---
         // Referral / Did someone suggest you apply
-        if (/suggest(?:ed)?\s*you\s*apply|someone.*suggest|referr(?:ed|al)|if\s*(?:not|so).*(?:type|enter)\s*n\/?a/i.test(cleanLabel)) {
+        if (/\bsuggest(?:ed)?\s*you\s*apply|\bsomeone.*\bsuggest|\breferr(?:ed|al)\b|if\s*(?:not|so).*(?:type|enter)\s*n\/?a/i.test(cleanLabel)) {
             return p.referrer_name || p.referred_by || 'N/A';
         }
 
@@ -1115,16 +1615,28 @@ Candidate Knowledge Base:
         if (/current\s*company|current\s*employer|present\s*company|organization|company\s*name|employer/i.test(cleanLabel)) {
             return p.current_company || null;
         }
-        if (fieldData.type !== 'textarea' && !/describe|explain|tell\s*(?:us|me)|experience\s+with/i.test(cleanLabel)) {
-            if (/years?\s*of\s*experience|total\s*experience|experience\s+in\s+years|how\s*many\s*years|yoe|overall\s*experience/i.test(cleanLabel)) {
-                return p.years_of_experience || '3+';
+        if (fieldData.type !== 'textarea' && !/describe|explain|tell\s*(?:us|me)/i.test(cleanLabel)) {
+            if (/\b(?:years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*experience|experience\s+in\s+years|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing|working|using)|yoe|overall\s*experience)\b/i.test(cleanLabel)) {
+                return this.extractExperienceNumber(cleanLabel);
             }
         }
         if (/notice\s*period|availability|how\s*soon|joining\s*time/i.test(cleanLabel)) {
+            if (fieldData.isNumeric || fieldData.forceNumeric || (fieldData.maxLength > 0 && fieldData.maxLength <= 15)) {
+                return this.deriveNumericOrShortFallback(cleanLabel, p.notice_period || 'Immediately', fieldData);
+            }
             return p.notice_period || 'Immediately';
         }
-        if (/salary|compensation|expected\s*(?:pay|ctc)|desired\s*(?:salary|pay)|remuneration/i.test(cleanLabel)) {
-            return p.expected_salary || null;
+        if (/current\s*(?:salary|ctc|compensation|pay|package)|\bpresent\s*(?:salary|ctc)\b/i.test(cleanLabel)) {
+            if (p.current_salary && /\d/.test(String(p.current_salary))) {
+                return this.deriveNumericOrShortFallback(cleanLabel, p.current_salary, { ...fieldData, forceNumeric: true });
+            }
+            return this.deriveNumericOrShortFallback(cleanLabel, '', { ...fieldData, forceNumeric: true });
+        }
+        if (/salary|compensation|expected\s*(?:pay|ctc)|desired\s*(?:salary|pay)|remuneration|\bctc\b/i.test(cleanLabel)) {
+            if (p.expected_salary && /\d/.test(String(p.expected_salary)) && !fieldData.isNumeric && !fieldData.forceNumeric && !(fieldData.maxLength > 0 && fieldData.maxLength <= 25)) {
+                return this.deriveNumericOrShortFallback(cleanLabel, p.expected_salary, { ...fieldData, forceNumeric: true });
+            }
+            return this.deriveNumericOrShortFallback(cleanLabel, p.expected_salary || '', { ...fieldData, forceNumeric: true });
         }
 
         // --- 10. Skills ---
@@ -1176,6 +1688,18 @@ Candidate Knowledge Base:
         }
         if (/why\s*should\s*we\s*hire\s*you|what\s*makes\s*you\s*(?:a\s*)?(?:good|great)\s*fit|key\s*strength/i.test(cleanLabel)) {
             return p.answer_hire_you || p.key_strength || null;
+        }
+
+        // --- 13. Check Permanently Stored Custom Candidate Details ---
+        if (p.customFields && typeof p.customFields === 'object') {
+            const normTarget = cleanLabel.replace(/[^a-z0-9]/g, '');
+            for (const [k, v] of Object.entries(p.customFields)) {
+                if (!v || String(v).trim() === '') continue;
+                const normKey = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+                if (normKey && (normKey === normTarget || (normKey.length >= 6 && normTarget.includes(normKey)) || (normTarget.length >= 6 && normKey.includes(normTarget)))) {
+                    return String(v).trim();
+                }
+            }
         }
 
         return null;
@@ -1574,7 +2098,7 @@ Reasoning Rules:
         }
 
         // 3. Address & Location
-        if (/\bcity\b/i.test(q)) {
+        if (/\b(?:city|present\s*location|current\s*location|your\s*location)\b/i.test(q) || (/\blocation\b/i.test(q) && !/relocat|preferred/i.test(q))) {
             updates.city = normAns;
         } else if (/\bstate\b|province|region/i.test(q)) {
             updates.state = normAns;
@@ -1618,19 +2142,30 @@ Reasoning Rules:
         } else if (/notice\s*period|availability|how\s*soon/i.test(q)) {
             updates.notice_period = normAns;
             updates.noticePeriod = normAns;
-        } else if (/expected\s*salary|desired\s*salary|compensation|salary/i.test(q)) {
+        } else if (/hourly\s*(?:rate|compensation|pay)/i.test(q)) {
+            updates.hourly_rate = normAns;
+            updates.hourlyRate = normAns;
+        } else if (/current\s*(?:salary|ctc|compensation|pay|package)|\bpresent\s*(?:salary|ctc)/i.test(q)) {
+            updates.current_salary = normAns;
+            updates.currentSalary = normAns;
+            updates.currentCTC = normAns;
+        } else if (/expected\s*(?:salary|ctc|compensation|pay)|desired\s*(?:salary|ctc|compensation)|salary|compensation|\bctc\b/i.test(q)) {
             updates.expected_salary = normAns;
             updates.expectedSalary = normAns;
+            updates.salary = normAns;
         }
 
         // 6. Education
         if (/degree|highest\s*education|qualification/i.test(q)) {
             updates.degree = normAns;
+        } else if (/\b(branch|major|speciali[sz]ation)\b/i.test(q)) {
+            updates.branch = normAns;
+            updates.major = normAns;
         } else if (/university|college|institution|school/i.test(q)) {
             updates.university = normAns;
         } else if (/graduation\s*year|grad\s*year|year\s*of\s*passing/i.test(q)) {
             updates.graduation_year = normAns;
-        } else if (/\bgpa\b|grade/i.test(q)) {
+        } else if (/\b(?:c)?gpa\b|grade/i.test(q)) {
             updates.gpa = normAns;
         }
 
@@ -1641,12 +2176,15 @@ Reasoning Rules:
         } else if (/require\s*sponsorship|visa\s*sponsorship/i.test(q)) {
             updates.require_sponsorship = normAns;
             updates.sponsorshipRequired = /yes|true|require/i.test(normAns);
+        } else if (/relocat/i.test(q)) {
+            updates.willing_to_relocate = normAns;
         }
 
         // 8. Demographics & EEO
         if (/gender/i.test(q)) {
             updates.gender = normAns;
         } else if (/race|ethnicity/i.test(q)) {
+            updates.race_ethnicity = normAns;
             updates.ethnicity = normAns;
         } else if (/veteran/i.test(q)) {
             updates.veteran_status = normAns;
@@ -1665,6 +2203,18 @@ Reasoning Rules:
         } else if (/why\s*should\s*we\s*hire\s*you|key\s*strength/i.test(q)) {
             updates.answer_hire_you = normAns;
             updates.key_strength = normAns;
+        }
+
+        // 10. Custom / Any Newly Discovered Candidate Detail (stored permanently & shown in Profile)
+        const cleanDisplayKey = this.cleanQuestionLabel(question).replace(/[\*:]+/g, '').trim();
+        if (
+            Object.keys(updates).length === 0 &&
+            cleanDisplayKey.length >= 2 &&
+            cleanDisplayKey.length <= 85 &&
+            normAns.length > 0 &&
+            normAns.length <= 200
+        ) {
+            updates.customFields = { [cleanDisplayKey]: normAns };
         }
 
         return updates;
@@ -1701,10 +2251,14 @@ Reasoning Rules:
             this.aiMemory.push(entry);
         }
 
-        // Extract semantic key-value profile updates
+        // Extract semantic key-value profile updates (deep-merging customFields)
         const updates = this.extractSemanticProfileUpdates(cleanQ || question, normAns, fieldData);
         if (Object.keys(updates).length > 0) {
+            const mergedCustom = Object.assign({}, this.profile.customFields || {}, updates.customFields || {});
             Object.assign(this.profile, updates);
+            if (Object.keys(mergedCustom).length > 0) {
+                this.profile.customFields = mergedCustom;
+            }
             console.log(`[PersonalAgentBrain] 💾 Learned structured attributes from user:`, updates);
         }
 
@@ -1722,9 +2276,16 @@ Reasoning Rules:
 
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
             chrome.storage.local.get(['userProfile', 'autofillProfile', 'profile', 'qa_cache'], (res) => {
-                const userProf = Object.assign({}, res.userProfile || {}, updates);
-                const autofillProf = Object.assign({}, res.autofillProfile || {}, updates);
-                const plainProf = Object.assign({}, res.profile || {}, updates);
+                const mergeProfileTarget = (base) => {
+                    const out = Object.assign({}, base || {}, updates);
+                    if (updates.customFields || base?.customFields) {
+                        out.customFields = Object.assign({}, base?.customFields || {}, updates.customFields || {});
+                    }
+                    return out;
+                };
+                const userProf = mergeProfileTarget(res.userProfile);
+                const autofillProf = mergeProfileTarget(res.autofillProfile);
+                const plainProf = mergeProfileTarget(res.profile);
                 const qaCache = Object.assign({}, res.qa_cache || {});
                 qaCache[cleanQ.toLowerCase().trim()] = normAns;
                 if (question && question.toLowerCase().trim() !== cleanQ.toLowerCase().trim()) {
@@ -1747,11 +2308,16 @@ Reasoning Rules:
             if (chrome.storage.sync) {
                 chrome.storage.sync.get(['userProfile', 'autofillProfile'], (res) => {
                     if (!chrome.runtime || !chrome.runtime.lastError) {
-                        const userProf = Object.assign({}, res?.userProfile || {}, updates);
-                        const autofillProf = Object.assign({}, res?.autofillProfile || {}, updates);
+                        const mergeSync = (base) => {
+                            const out = Object.assign({}, base || {}, updates);
+                            if (updates.customFields || base?.customFields) {
+                                out.customFields = Object.assign({}, base?.customFields || {}, updates.customFields || {});
+                            }
+                            return out;
+                        };
                         chrome.storage.sync.set({
-                            userProfile: userProf,
-                            autofillProfile: autofillProf
+                            userProfile: mergeSync(res?.userProfile),
+                            autofillProfile: mergeSync(res?.autofillProfile)
                         });
                     }
                 });

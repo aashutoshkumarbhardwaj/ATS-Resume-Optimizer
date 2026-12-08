@@ -480,23 +480,33 @@
                                 <input type="text" id="profDegree" placeholder="B.S. in Computer Science">
                             </div>
                             <div class="form-group">
-                                <label>University / Institution</label>
-                                <input type="text" id="profUniversity" placeholder="University of California">
+                                <label>Branch / Specialization</label>
+                                <input type="text" id="profBranch" placeholder="Computer Science & Engineering">
                             </div>
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label>Graduation Year</label>
-                                <input type="text" id="profGradYear" placeholder="2022">
+                                <label>University / Institution</label>
+                                <input type="text" id="profUniversity" placeholder="University of California">
                             </div>
                             <div class="form-group">
-                                <label>GPA (Optional)</label>
-                                <input type="text" id="profGPA" placeholder="3.8 / 4.0">
+                                <label>Graduation Year</label>
+                                <input type="text" id="profGradYear" placeholder="2025">
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>GPA / CGPA</label>
+                                <input type="text" id="profGPA" placeholder="8.5 / 4.0">
+                            </div>
+                            <div class="form-group">
+                                <label>Hourly Rate (Optional)</label>
+                                <input type="text" id="profHourlyRate" placeholder="45">
                             </div>
                         </div>
 
                         <!-- Section 5: Work Authorization & Compensation -->
-                        <div class="card-subtitle" style="font-weight:600; color:#D97757; margin-top:8px;">5. Authorization & Logistics</div>
+                        <div class="card-subtitle" style="font-weight:600; color:#D97757; margin-top:8px;">5. Authorization & Compensation</div>
                         <div class="form-row">
                             <div class="form-group">
                                 <label>Authorized to Work?</label>
@@ -515,9 +525,15 @@
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label>Desired Annual Salary</label>
-                                <input type="text" id="profSalary" placeholder="$140,000">
+                                <label>Current Salary / CTC</label>
+                                <input type="text" id="profCurrentSalary" placeholder="400000">
                             </div>
+                            <div class="form-group">
+                                <label>Expected Salary / CTC</label>
+                                <input type="text" id="profSalary" placeholder="600000">
+                            </div>
+                        </div>
+                        <div class="form-row">
                             <div class="form-group">
                                 <label>Willing to Relocate?</label>
                                 <select id="profRelocate">
@@ -569,6 +585,24 @@
                                     <option value="Decline to Self-Identify">Decline to Self-Identify</option>
                                 </select>
                             </div>
+                        </div>
+
+                        <!-- Section 7: Learned & Custom Details (Permanent Auto-Synced Memory) -->
+                        <div class="card-subtitle" style="font-weight:600; color:#D97757; margin-top:10px;">7. Learned &amp; Custom Details (Permanent)</div>
+                        <p style="font-size:10.5px; color:#6B615A; margin:2px 0 8px 0;">
+                            Any new details answered or updated during applications appear here automatically and can be edited permanently.
+                        </p>
+                        <div id="profCustomFieldsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;"></div>
+                        <div class="form-row" style="align-items:flex-end; gap:6px;">
+                            <div class="form-group" style="flex:1;">
+                                <label>New Detail Name</label>
+                                <input type="text" id="newCustomFieldKey" placeholder="e.g. Preferred Start Month">
+                            </div>
+                            <div class="form-group" style="flex:1;">
+                                <label>Value</label>
+                                <input type="text" id="newCustomFieldVal" placeholder="e.g. June 2026">
+                            </div>
+                            <button type="button" id="btnAddCustomField" class="btn-secondary" style="height:32px; padding:0 10px; font-size:11px; white-space:nowrap;">+ Add</button>
                         </div>
                     </div>
                 </div>
@@ -676,7 +710,11 @@
                 <div class="claude-card">
                     <div class="card-header">
                         <span class="card-title">Application Pipeline</span>
-                        <div style="display:flex; gap:8px; align-items:center;">
+                        <div style="display:flex; gap:6px; align-items:center;">
+                            <button id="btnKanbanStreak" class="btn-streak" title="Click to view application streak details">
+                                <span class="streak-flame">🔥</span>
+                                <span><strong id="kanbanStreakCount">0</strong>d Streak</span>
+                            </button>
                             <button id="btnTrackCurrentJob" class="btn-text">+ Track Page</button>
                             <button id="btnRefreshKanban" class="btn-text">Refresh</button>
                         </div>
@@ -686,9 +724,13 @@
                             <span class="metric-label">Wishlist</span>
                             <span id="kanbanCountWishlist" class="metric-val">0</span>
                         </div>
+                        <div class="metric highlight-today" title="Applications submitted today">
+                            <span class="metric-label">Today</span>
+                            <span id="kanbanCountToday" class="metric-val text-accent">0</span>
+                        </div>
                         <div class="metric">
                             <span class="metric-label">Applied</span>
-                            <span id="kanbanCountApplied" class="metric-val text-accent">0</span>
+                            <span id="kanbanCountApplied" class="metric-val">0</span>
                         </div>
                         <div class="metric">
                             <span class="metric-label">Interview</span>

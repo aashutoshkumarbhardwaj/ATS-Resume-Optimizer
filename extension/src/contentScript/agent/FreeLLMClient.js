@@ -49,6 +49,29 @@ class FreeLLMClient {
     }
 
     /**
+     * Direct Cloudflare AI Worker helper (tries custom worker -> direct CF REST API -> backend CF proxy)
+     */
+    async completeWithCloudflare(systemPrompt, userPrompt, options = {}) {
+        const prevTimeout = this.timeoutMs;
+        if (options.timeoutMs) this.timeoutMs = options.timeoutMs;
+        try {
+            if (this.cfWorkerUrl || (this.cfAccountId && this.cfApiToken)) {
+                try {
+                    const cfRes = await this.callCloudflareWorker(systemPrompt, userPrompt);
+                    if (cfRes && cfRes.trim().length > 0) return cfRes.trim();
+                } catch (e) {}
+            }
+            if (this.backendProxyUrl) {
+                const proxyRes = await this.callBackendProxy(systemPrompt, userPrompt);
+                if (proxyRes && proxyRes.trim().length > 0) return proxyRes.trim();
+            }
+            return null;
+        } finally {
+            this.timeoutMs = prevTimeout;
+        }
+    }
+
+    /**
      * Main prompt completion method with high precision
      */
     async complete(systemPrompt, userPrompt) {
