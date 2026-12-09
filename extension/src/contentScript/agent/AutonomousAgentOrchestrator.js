@@ -34,9 +34,380 @@ class AutonomousAgentOrchestrator {
     }
 
     /**
+     * Extract clean human-readable label for a DOM control (used by Instant single-shot mode)
+     */
+    extractInstantFieldLabel(element) {
+        if (!element) return '';
+        let lbl = '';
+        if (this.aue && typeof this.aue.extractLabel === 'function') {
+            try { lbl = this.aue.extractLabel(element) || ''; } catch (e) {}
+        }
+        if (!lbl && element.id && typeof document !== 'undefined') {
+            const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(element.id) : element.id;
+            const forLabel = document.querySelector(`label[for="${escapedId}"]`);
+            if (forLabel) lbl = (forLabel.textContent || '').trim();
+        }
+        if (!lbl && typeof element.closest === 'function') {
+            const wrapLbl = element.closest('label');
+            if (wrapLbl) lbl = (wrapLbl.textContent || '').trim();
+        }
+        if (!lbl && typeof element.getAttribute === 'function') {
+            lbl = (element.getAttribute('aria-label') || element.getAttribute('placeholder') || '').trim();
+        }
+        if (!lbl && typeof element.closest === 'function') {
+            const group = element.closest('fieldset, .form-group, .field, [role="radiogroup"], .c-field, .fb-dash-form-element, spl-input, spl-textarea, spl-select, spl-radio-group');
+            const heading = group?.querySelector?.('legend, label, [class*="label" i], [class*="title" i], [class*="question" i], h1, h2, h3, h4');
+            if (heading && heading !== element && !heading.contains?.(element)) {
+                lbl = (heading.textContent || '').trim();
+            }
+        }
+        if (!lbl) {
+            lbl = (element.placeholder || element.name || element.id || '').trim();
+        }
+        return String(lbl || '').replace(/\s+/g, ' ').trim();
+    }
+
+    /**
+     * Build a normalized field descriptor + assign stable data-agent-id for instant fill
+     */
+    buildInstantField(element, idx = 0) {
+        const tag = String(element.tagName || '').toUpperCase();
+        const role = (typeof element.getAttribute === 'function' ? element.getAttribute('role') : '') || '';
+        const type = tag === 'SELECT'
+            ? 'select'
+            : (tag === 'TEXTAREA'
+                ? 'textarea'
+                : (element.isContentEditable || element.getAttribute?.('contenteditable') === 'true'
+                    ? 'contenteditable'
+                    : (role === 'combobox' || role === 'listbox' ? 'custom-select' : (element.type || 'text'))));
+
+        const agentId = (typeof element.getAttribute === 'function' && element.getAttribute('data-agent-id')) ||
+            `job-orbit-instant-f${idx}-${Math.random().toString(36).slice(2, 7)}`;
+        if (typeof element.setAttribute === 'function') {
+            try { element.setAttribute('data-agent-id', agentId); } catch (e) {}
+        }
+
+        const label = this.extractInstantFieldLabel(element);
+        let options = [];
+        if (tag === 'SELECT' && element.options) {
+            options = Array.from(element.options).map(o => (o.text || '').trim()).filter(t => t && !/^(?:select|choose|--|\bselect\s*an\s*option\b)/i.test(t));
+        } else if (type === 'radio' || role === 'radio') {
+            const radioGroup = this.getRadioGroup(element);
+            options = radioGroup.map(r => {
+                const aria = r.getAttribute?.('aria-label') || r.getAttribute?.('label');
+                if (aria) return aria.trim();
+                if (r.id && typeof document !== 'undefined') {
+                    const l = document.querySelector(`label[for="${r.id}"]`);
+                    if (l) return l.textContent.trim();
+                }
+                if (r.parentElement) {
+                    const l = r.parentElement.querySelector?.('label, .c-radio__text, .radio-label, [class*="label" i], [class*="text" i]');
+                    if (l && l !== r) return l.textContent.trim();
+                }
+                return r.value;
+            }).filter(Boolean);
+        } else if (role === 'combobox' || role === 'listbox') {
+            const optEls = element.querySelectorAll?.('[role="option"], li') || [];
+            options = Array.from(optEls).map(o => (o.textContent || '').trim()).filter(Boolean);
+        }
+
+        const required = Boolean(
+            element.required ||
+            (typeof element.hasAttribute === 'function' && (element.hasAttribute('required') || element.getAttribute('aria-required') === 'true')) ||
+            label.includes('*') ||
+            /\brequired\b/i.test(label)
+        );
+
+        let semanticIntent = null;
+        if (this.aue && typeof this.aue.classifyFieldIntent === 'function') {
+            try {
+                semanticIntent = this.aue.classifyFieldIntent({ label, name: element.name || '', id: element.id || '', type, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
+            } catch (e) {}
+        } else if (this.aue && this.aue.classifier && typeof this.aue.classifier.classify === 'function') {
+            try {
+                semanticIntent = this.aue.classifier.classify({ label, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
+            } catch (e) {}
+        }
+
+        return {
+            element,
+            agentId,
+            id: element.id || '',
+            name: element.name || element.id || '',
+            type,
+            label,
+            placeholder: element.placeholder || '',
+            maxLength: element.maxLength > 0 ? element.maxLength : 0,
+            required,
+            options,
+            semanticIntent,
+            intent: semanticIntent?.intent || 'unknown'
+        };
+    }
+
+    /**
+     * Direct, fast DOM injection for Instant mode (dispatches native input & change events)
+     */
+    async applyInstantValue(element, field, value) {
+        if (!element || value === null || value === undefined) return false;
+        const valStr = String(value).trim();
+        if (!valStr) return false;
+
+        const tag = String(element.tagName || '').toUpperCase();
+        const role = (typeof element.getAttribute === 'function' ? element.getAttribute('role') : '') || '';
+
+        if (field.type === 'radio' || element.type === 'radio' || role === 'radio') {
+            const ok = await this.selectRadioButton({ ...field, element }, valStr, false);
+            return Boolean(ok);
+        }
+
+        if (field.type === 'checkbox' || element.type === 'checkbox' || role === 'checkbox') {
+            const shouldCheck = /^(yes|true|1|checked|on|agree)$/i.test(valStr);
+            if ('checked' in element) element.checked = shouldCheck;
+            element.dispatchEvent?.(new Event('input', { bubbles: true }));
+            element.dispatchEvent?.(new Event('change', { bubbles: true }));
+            return true;
+        }
+
+        if (tag === 'SELECT') {
+            const opts = Array.from(element.options || []);
+            const low = valStr.toLowerCase();
+            let opt = opts.find(o => (o.text || '').trim().toLowerCase() === low || (o.value || '').trim().toLowerCase() === low);
+            if (!opt && !/^(male|man|m|fe)$/i.test(low)) {
+                opt = opts.find(o => (o.text || '').toLowerCase().includes(low) || (low.length > 4 && low.includes((o.text || '').toLowerCase().trim())));
+            }
+            if (!opt) return false;
+            element.value = opt.value;
+            element.dispatchEvent?.(new Event('input', { bubbles: true }));
+            element.dispatchEvent?.(new Event('change', { bubbles: true }));
+            return true;
+        }
+
+        if (field.type === 'custom-select' || role === 'combobox' || role === 'listbox') {
+            const ok = await this.selectFromDropdown({ ...field, element }, valStr, false);
+            if (ok) return true;
+        }
+
+        if (element.isContentEditable || element.getAttribute?.('contenteditable') === 'true') {
+            element.textContent = valStr;
+            element.dispatchEvent?.(new Event('input', { bubbles: true }));
+            element.dispatchEvent?.(new Event('change', { bubbles: true }));
+            return true;
+        }
+
+        // Standard <input> or <textarea> via React/Vue native prototype descriptor setter
+        try {
+            const proto = Object.getPrototypeOf(element);
+            const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+                || (typeof window !== 'undefined' && window.HTMLInputElement && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set)
+                || (typeof window !== 'undefined' && window.HTMLTextAreaElement && Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set);
+            if (nativeSetter) {
+                nativeSetter.call(element, valStr);
+            } else {
+                element.value = valStr;
+            }
+        } catch (e) {
+            element.value = valStr;
+        }
+
+        element.dispatchEvent?.(new Event('input', { bubbles: true }));
+        element.dispatchEvent?.(new Event('change', { bubbles: true }));
+        return true;
+    }
+
+    /**
+     * Fast, isolated one-shot Instant autofill:
+     * - If user focused/selected a field (lastFocusedField / options.targetElement): fills ONLY that field (or asks & saves permanently), then exits immediately.
+     * - Otherwise runs a single pass over currently visible empty form/modal fields.
+     * - NEVER clicks Apply, Next, Continue, Review, or Submit; NEVER runs multi-page loops or repair retries.
+     */
+    async runInstantFill(options = {}) {
+        if (!this.brain) {
+            const BrainClass = (typeof window !== 'undefined' && window.PersonalAgentBrain) || (typeof PersonalAgentBrain !== 'undefined' ? PersonalAgentBrain : null);
+            if (BrainClass) this.brain = new BrainClass();
+        }
+        if (!this.aue) {
+            const AUEClass = (typeof window !== 'undefined' && window.ApplicationUnderstandingEngine) || (typeof ApplicationUnderstandingEngine !== 'undefined' ? ApplicationUnderstandingEngine : null);
+            if (AUEClass) this.aue = new AUEClass();
+        }
+        if (!this.cursor) {
+            const CursorClass = (typeof window !== 'undefined' && window.VirtualCursorEngine) || (typeof VirtualCursorEngine !== 'undefined' ? VirtualCursorEngine : null);
+            if (CursorClass) this.cursor = new CursorClass();
+        }
+
+        this.stats = { filled: 0, skipped: 0, failed: 0, total: 0 };
+        this.filledFieldsRecord = [];
+        let mountedPromptOverlay = false;
+
+        try {
+            if (this.brain) {
+                if (!this.brain.isInitialized && typeof this.brain.init === 'function') {
+                    await this.brain.init();
+                }
+                if (options.profile && typeof options.profile === 'object') {
+                    this.brain.profile = Object.assign({}, this.brain.profile, options.profile);
+                }
+            }
+
+            const pageContext = this.extractPageContext();
+            const isUiNode = (el) => {
+                if (!el) return false;
+                if (el.id === 'ats-unified-autofill-button' || el.id === 'ats-agent-ghost-overlay') return true;
+                if (typeof el.closest === 'function' && el.closest('#ats-unified-autofill-button, #ats-agent-ghost-overlay')) return true;
+                return false;
+            };
+
+            const isUsableTarget = (el) => {
+                if (!el || el.disabled || el.isConnected === false || isUiNode(el)) return false;
+                return this.isElementVisible(el);
+            };
+
+            const rawTarget = options.targetElement ||
+                (typeof window !== 'undefined' && (window.__unifiedAutofillButtonInstance?.lastFocusedField || window.__jobOrbitLastFocusedField)) ||
+                null;
+            const targetedEl = isUsableTarget(rawTarget) ? rawTarget : null;
+            const isTargetedSingleField = Boolean(targetedEl);
+
+            // Scan visible controls on active modal/page to populate usedValues (for social link deduplication) & empty targets
+            const modalRoot = typeof document !== 'undefined'
+                ? Array.from(document.querySelectorAll('.jobs-easy-apply-modal, [role="dialog"], dialog'))
+                    .find(m => !isUiNode(m) && this.isElementVisible(m) && m.querySelector?.('input, select, textarea, [contenteditable="true"]'))
+                : null;
+            const scanScope = modalRoot || (typeof document !== 'undefined' ? document : null);
+            const rawControls = scanScope
+                ? Array.from(scanScope.querySelectorAll?.('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]), select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="radio"]') || [])
+                : [];
+
+            const usedValues = new Set();
+            for (const ctrl of rawControls) {
+                if (ctrl === targetedEl || isUiNode(ctrl)) continue;
+                const val = String(ctrl.value || ctrl.textContent || '').trim();
+                if (val && ctrl.tagName !== 'SELECT') {
+                    usedValues.add(val.toLowerCase());
+                } else if (val && ctrl.tagName === 'SELECT' && !/^(?:select|choose|--)/i.test(ctrl.options?.[ctrl.selectedIndex]?.text || val)) {
+                    usedValues.add(val.toLowerCase());
+                }
+            }
+
+            let targetFields = [];
+            if (isTargetedSingleField) {
+                targetFields = [this.buildInstantField(targetedEl, 0)];
+            } else {
+                const seenRadios = new Set();
+                for (let idx = 0; idx < rawControls.length; idx++) {
+                    const ctrl = rawControls[idx];
+                    if (!ctrl || ctrl.disabled || ctrl.isConnected === false || isUiNode(ctrl)) continue;
+                    if (!this.isElementVisible(ctrl) || !this.isJobApplicationField(ctrl)) continue;
+
+                    const isRadio = ctrl.type === 'radio' || ctrl.getAttribute?.('role') === 'radio';
+                    if (isRadio && ctrl.name) {
+                        if (seenRadios.has(ctrl.name)) continue;
+                        seenRadios.add(ctrl.name);
+                        const group = this.getRadioGroup(ctrl);
+                        if (group.some(r => r.checked || r.getAttribute?.('aria-checked') === 'true')) continue;
+                    }
+
+                    const built = this.buildInstantField(ctrl, idx);
+                    if (this.isFieldAlreadyFilled(built, ctrl)) continue;
+                    targetFields.push(built);
+                }
+                if (targetFields.length > 1) {
+                    targetFields = this.sortFieldsSequentially(targetFields);
+                }
+            }
+
+            this.stats.total = targetFields.length;
+            if (targetFields.length === 0) {
+                return { status: 'done', mode: 'instant', targeted: isTargetedSingleField, data: { ...this.stats }, stats: this.stats };
+            }
+
+            for (const field of targetFields) {
+                let element = field.element;
+                const cleanLabel = (field.label || field.name || '').replace(/[\*:]+/g, '').trim();
+                const isRequiredField = Boolean(field.required);
+
+                const resolution = this.brain && typeof this.brain.resolveAnswer === 'function'
+                    ? await this.brain.resolveAnswer({ ...field, usedValues }, { ...pageContext, usedValues, strictInstantOnly: true })
+                    : null;
+
+                let answer = (resolution && resolution.value !== null && resolution.value !== undefined && String(resolution.value).trim() !== '')
+                    ? String(resolution.value).trim()
+                    : null;
+
+                let answeredViaPrompt = false;
+                if (answer === null && (isTargetedSingleField || isRequiredField) && this.cursor && typeof this.cursor.askUser === 'function') {
+                    const wasMounted = Boolean(this.cursor.isMounted);
+                    const opts = Array.isArray(field.options) && field.options.length > 0
+                        ? field.options.slice(0, 8)
+                        : ((field.type === 'radio' || /^(?:are|is|do|does|did|have|has|will|can|should|would)\b/i.test(cleanLabel)) ? ['Yes', 'No'] : []);
+                    const promptTitle = cleanLabel ? `${cleanLabel}${isRequiredField ? ' (*)' : ''}` : 'Enter Value:';
+                    const userChoice = await this.cursor.askUser(promptTitle, opts);
+                    if (!wasMounted && this.cursor.isMounted) mountedPromptOverlay = true;
+
+                    // Re-query target via data-agent-id after askUser in case React/ATS re-rendered the DOM
+                    if (typeof document !== 'undefined' && field.agentId) {
+                        const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                            ? CSS.escape(field.agentId)
+                            : String(field.agentId).replace(/"/g, '\\"');
+                        const liveEl = document.querySelector(`[data-agent-id="${escapedId}"]`);
+                        if (liveEl) {
+                            element = liveEl;
+                            field.element = liveEl;
+                        }
+                    }
+
+                    if (userChoice && String(userChoice).trim() !== '') {
+                        answer = String(userChoice).trim();
+                        answeredViaPrompt = true;
+                    }
+                }
+
+                if (answer === null) {
+                    this.stats.skipped++;
+                    if (isTargetedSingleField) break;
+                    continue;
+                }
+
+                const written = await this.applyInstantValue(element, field, answer);
+                if (written) {
+                    this.stats.filled++;
+                    usedValues.add(answer.toLowerCase());
+                    this.filledFieldsRecord.push({
+                        id: field.id || field.name || field.label,
+                        label: field.label,
+                        intent: field.intent,
+                        type: field.type,
+                        value: answer,
+                        status: 'instant_filled'
+                    });
+                    if (answeredViaPrompt && this.brain && typeof this.brain.saveToMemory === 'function') {
+                        this.brain.saveToMemory(field.label || cleanLabel, answer, field, { userConfirmed: true });
+                    }
+                } else {
+                    this.stats.failed++;
+                }
+
+                if (isTargetedSingleField) {
+                    break;
+                }
+            }
+
+            return { status: 'done', mode: 'instant', targeted: isTargetedSingleField, data: { ...this.stats }, stats: this.stats };
+        } finally {
+            this.isRunning = false;
+            if (mountedPromptOverlay && this.cursor && typeof this.cursor.unmount === 'function') {
+                try { this.cursor.unmount(); } catch (e) {}
+            }
+        }
+    }
+
+    /**
      * Start the autonomous visual agent loop
      */
     async start(options = {}) {
+        if (options.mode === 'simple' || options.mode === 'instant' || options.fastMode === true) {
+            return await this.runInstantFill(options);
+        }
         if (this.isRunning) {
             console.warn('[AgentOrchestrator] ⚠️ Agent is already running');
             return;
@@ -237,18 +608,27 @@ class AutonomousAgentOrchestrator {
                 // Step 4: Execute Autonomous Fill Loop for Current Page in strict visual sequence
                 pageFields = this.sortFieldsSequentially(pageFields);
                 const processedElements = new Set();
+                const usedValues = new Set();
 
                 for (let i = 0; i < pageFields.length; i++) {
                     if (!this.isRunning) break;
 
                     const field = pageFields[i];
-                    const element = field.element || (field.id ? document.getElementById(field.id) : null);
+                    let element = field.element || (field.id && typeof document !== 'undefined' ? document.getElementById(field.id) : null);
 
                     // Skip hidden, disabled, non-visible, or already processed elements
                     if (!element || processedElements.has(element) || !this.isElementVisible(element) || element.disabled) {
                         this.stats.skipped++;
                         continue;
                     }
+
+                    // Assign a stable data-agent-id attribute before resolution so DOM can be safely re-queried after async prompts
+                    const agentId = (typeof element.getAttribute === 'function' && element.getAttribute('data-agent-id')) ||
+                        `job-orbit-p${currentPage}-f${i}-${Math.random().toString(36).slice(2, 7)}`;
+                    if (typeof element.setAttribute === 'function') {
+                        try { element.setAttribute('data-agent-id', agentId); } catch (e) {}
+                    }
+                    field.agentId = agentId;
 
                     // Safeguard: Check if DropdownInteractionEngine has already processed or exceeded attempts on this field
                     if (this.dropdownEngine) {
@@ -295,6 +675,9 @@ class AutonomousAgentOrchestrator {
                             console.log(`[AgentOrchestrator] ✅ Field already filled & matches profile: "${field.label}" = "${currentVal}". Leaving as is.`);
                             this.cursor.setStatus(`Verified: ${field.label || 'Field'} ✅`, '✅', 'idle');
                             this.cursor.highlightElement(element);
+                            if (currentVal) {
+                                usedValues.add(currentVal.toLowerCase());
+                            }
                             // Mark all radio buttons in this group as processed
                             if (element.type === 'radio' && element.name) {
                                 const groupRadios = document.querySelectorAll(`input[name="${element.name}"]`);
@@ -339,20 +722,20 @@ class AutonomousAgentOrchestrator {
                         }
                     }
 
-                    // 3. Ask Personal Agent Brain to resolve answer from database & profile
+                    // 3. Ask Personal Agent Brain to resolve answer from database & profile (with page-scoped usedValues)
                     this.cursor.setStatus(`Consulting Personal Agent...`, '🧠', 'thinking');
                     this.emitProgress('plan', `Reasoning: "${(field.label || 'Field').slice(0, 40)}"`);
                     const context = {
                         jobTitle: pageContext.jobTitle,
                         company: pageContext.company,
-                        virtualCursor: this.cursor
+                        virtualCursor: this.cursor,
+                        usedValues
                     };
 
-                    const resolution = await this.brain.resolveAnswer(field, context);
+                    const resolution = await this.brain.resolveAnswer({ ...field, usedValues }, context);
                     let answer = resolution ? resolution.value : null;
 
-                    // 4. Candidate Question Answering & No Question Left Behind Guarantee:
-                    // Every application question, screening prompt, textarea, or required field must be answered!
+                    // 4. Required Missing-Evidence Check & Scoped Ask-User Fallback (skip optional unknown fields cleanly)
                     const isRequiredField = field.required || 
                                            (this.engine && typeof this.engine.isRequired === 'function' && this.engine.isRequired(element)) ||
                                            (field.label && (field.label.includes('*') || /\brequired\b/i.test(field.label))) || 
@@ -378,16 +761,9 @@ class AutonomousAgentOrchestrator {
                     }
                     cleanLabel = cleanLabel.replace(/\s*\d+\s*\/\s*\d+\s*$/g, '').trim();
 
-                    const isQuestionOrScreening = isRequiredField || 
-                                                 field.type === 'textarea' || 
-                                                 (element && element.tagName === 'TEXTAREA') ||
-                                                 cleanLabel.includes('?') || 
-                                                 /why|experience|describe|tell|about|salary|notice|sponsor|authoriz|github|linkedin|portfolio|project|cover.*letter|additional|role|position|challenge|achievement|strength|weakness|qualification|hear\s*about/i.test(cleanLabel);
-
-                    if (answer === null || answer === undefined || answer === '') {
-                        // Level 5 fallback: Generate answer as the most deserving candidate
+                    if ((answer === null || answer === undefined || answer === '') && resolution?.source !== 'missing_evidence') {
                         if (this.brain && typeof this.brain.generateCandidateAnswer === 'function') {
-                            console.log(`[AgentOrchestrator] 🧠 Synthesizing answer as most deserving candidate for: "${cleanLabel}"...`);
+                            console.log(`[AgentOrchestrator] 🧠 Consulting evidence reasoning for: "${cleanLabel}"...`);
                             this.cursor.setStatus(`Reasoning: "${cleanLabel.slice(0, 30)}..."`, '🧠', 'thinking');
                             const genRes = await this.brain.generateCandidateAnswer(field, cleanLabel, context);
                             if (genRes && genRes.value) {
@@ -396,10 +772,11 @@ class AutonomousAgentOrchestrator {
                         }
                     }
 
+                    let usedAskUser = false;
                     if (answer === null || answer === undefined || answer === '') {
-                        // If still unresolved and it's a question or required field: prompt the user interactively
-                        if (isRequiredField || isQuestionOrScreening) {
-                            console.log(`[AgentOrchestrator] ⚠️ Question "${field.label || cleanLabel}" not auto-resolved. Prompting user...`);
+                        // Prompt user ONLY for required fields (optional unrecognized/missing fields are skipped cleanly)
+                        if (isRequiredField) {
+                            console.log(`[AgentOrchestrator] ⚠️ Required field "${field.label || cleanLabel}" missing evidence. Prompting user once...`);
                             this.cursor.setStatus(`Question: "${cleanLabel.slice(0, 35)}..."`, '❓', 'asking');
                             this.cursor.highlightElement(element);
 
@@ -430,36 +807,54 @@ class AutonomousAgentOrchestrator {
                                 }
                             }
 
-                            // If it's a binary question or radio without parsed options, provide clean Yes / No chips
                             if (optionsList.length === 0 && (field.type === 'radio' || element.type === 'radio' || /^(?:are|is|do|does|did|have|has|will|can|should|would)\b/i.test(cleanLabel))) {
                                 optionsList = ['Yes', 'No'];
                             }
                             optionsList = optionsList.slice(0, 8);
 
-                            const displayPrompt = cleanLabel ? `${cleanLabel}${isRequiredField ? ' (*)' : ''}` : `Application Question (*):`;
-                            const userChoice = await this.cursor.askUser(
-                                displayPrompt,
-                                optionsList
-                            );
+                            const displayPrompt = cleanLabel ? `${cleanLabel} (*)` : `Application Question (*):`;
+                            const userChoice = await this.cursor.askUser(displayPrompt, optionsList);
+                            usedAskUser = true;
+
+                            // Re-query the live DOM element after askUser() in case React re-rendered while awaiting user input
+                            if (typeof document !== 'undefined' && field.agentId) {
+                                const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                                    ? CSS.escape(field.agentId)
+                                    : field.agentId.replace(/"/g, '\\"');
+                                const refreshedEl = document.querySelector(`[data-agent-id="${escapedId}"]`);
+                                if (refreshedEl) {
+                                    element = refreshedEl;
+                                    field.element = refreshedEl;
+                                }
+                            }
 
                             if (userChoice && String(userChoice).trim() !== '') {
                                 answer = userChoice.trim();
                                 if (this.brain && typeof this.brain.saveToMemory === 'function') {
-                                    this.brain.saveToMemory(field.label || cleanLabel, answer, field);
+                                    const isCompanySpecific = this.isCompanyOrRoleSpecificQuestion(cleanLabel, field.semanticIntent?.intent || field.intent, pageContext);
+                                    this.brain.saveToMemory(
+                                        field.label || cleanLabel,
+                                        answer,
+                                        field,
+                                        isCompanySpecific ? { sessionOnly: true } : { userConfirmed: true }
+                                    );
                                 }
                             }
                         }
 
                         if (answer === null || answer === undefined || answer === '') {
-                            console.log(`[AgentOrchestrator] Secondary optional input "${field.label}" skipped.`);
+                            console.log(`[AgentOrchestrator] Optional/unresolved input "${field.label || cleanLabel}" skipped.`);
                             this.stats.skipped++;
                             continue;
                         }
                     }
 
-                    // Auto-push and persist resolved answer across context graph, memory and storage
-                    if (answer && this.brain && typeof this.brain.saveToMemory === 'function') {
-                        this.brain.saveToMemory(field.label, answer, field);
+                    // Auto-push global resolved answers when not from askUser company-specific flow
+                    if (answer && !usedAskUser && this.brain && typeof this.brain.saveToMemory === 'function') {
+                        const isCompanySpecific = this.isCompanyOrRoleSpecificQuestion(cleanLabel, field.semanticIntent?.intent || field.intent, pageContext);
+                        if (!isCompanySpecific) {
+                            this.brain.saveToMemory(field.label, answer, field);
+                        }
                     }
 
                     // 5. Execute Visual Action & Native Typing / Dropdown Selection (ACT phase)
@@ -476,6 +871,9 @@ class AutonomousAgentOrchestrator {
                     if (isVerified) {
                         this.stats.filled++;
                         pageFilledCount++;
+                        if (answer !== null && answer !== undefined && String(answer).trim() !== '') {
+                            usedValues.add(String(answer).trim().toLowerCase());
+                        }
                         this.emitProgress('verify', `Verified: "${(field.label || 'Field').slice(0, 35)}" ✅`);
                         this.cursor.setStatus(`Verified: ${field.label || 'Field'} ✅`, '✅', 'idle');
                         this.filledFieldsRecord.push({
@@ -539,9 +937,36 @@ class AutonomousAgentOrchestrator {
     }
 
     /**
+     * Determine whether an askUser question is company- or role-specific (kept session-only)
+     * vs. a global candidate fact (persisted permanently with user_confirmed: true).
+     */
+    isCompanyOrRoleSpecificQuestion(label, intent = '', context = {}) {
+        const q = String(label || '').toLowerCase();
+        const normIntent = String(intent || '').toLowerCase();
+        if (normIntent === 'how_did_you_hear' || normIntent === 'why_company') return true;
+        if (/\b(how\s+did\s+you\s+hear|where\s+did\s+you\s+hear|hear\s+about\s+us|why\s+(?:this\s*)?(?:company|role|position|team)|why\s+do\s+you\s+want\s+to\s+work\s+(?:at|for|here)|relocat(?:e|ing)\s+to\s+[a-z]+|work\s+onsite\s+at|hybrid\s+schedule\s+at|available\s+for\s+this\s+shift)\b/i.test(q)) {
+            return true;
+        }
+        const comp = String(context?.company || '').trim().toLowerCase();
+        if (comp && comp.length >= 3 && q.includes(comp)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Execute interaction (click, type, select, file upload)
      */
     async executeAction(field, answer, isRequiredField = false) {
+        if (field.agentId && typeof document !== 'undefined') {
+            const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                ? CSS.escape(field.agentId)
+                : String(field.agentId).replace(/"/g, '\\"');
+            const liveEl = document.querySelector(`[data-agent-id="${escapedId}"]`);
+            if (liveEl) {
+                field.element = liveEl;
+            }
+        }
         const element = field.element;
         if (!element) return false;
         const fieldType = field.type;
@@ -571,11 +996,13 @@ class AutonomousAgentOrchestrator {
             const isPhoneField = fieldType === 'tel' || /phone|mobile/i.test(fieldLabel) || field.intent === 'phone';
             const isCountryCodeField = field.intent === 'country_code' || /country\s*code|dial\s*code/i.test(fieldLabel);
 
-            // 2.1. Dedicated Country Code Selection for Phone Numbers
+            // 2.1. Dedicated Country Code Selection ONLY when profile has country/code
             if (isCountryCodeField || isPhoneField) {
-                const userCountryCode = this.brain?.profile?.country_code || '+91';
-                const userCountry = this.brain?.profile?.country || 'India';
-                await this.handlePhoneCountryCode(element, userCountryCode, userCountry);
+                const userCountryCode = this.brain?.profile?.country_code || '';
+                const userCountry = this.brain?.profile?.country || '';
+                if (userCountryCode || userCountry) {
+                    await this.handlePhoneCountryCode(element, userCountryCode, userCountry);
+                }
                 if (isCountryCodeField) return true;
             }
 

@@ -484,7 +484,25 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             if (!hasInputs) return false;
         }
         try {
-            const result = performAutofill(request.profile);
+            const runFastOrFallback = async () => {
+                const OrchClass = (typeof window !== 'undefined' && window.AutofillOrchestrator) || (typeof AutofillOrchestrator !== 'undefined' ? AutofillOrchestrator : null);
+                const AgentClass = (typeof window !== 'undefined' && window.AutonomousAgentOrchestrator) || (typeof AutonomousAgentOrchestrator !== 'undefined' ? AutonomousAgentOrchestrator : null);
+                if (OrchClass && AgentClass) {
+                    const orch = new OrchClass();
+                    const btnInst = (typeof window !== 'undefined' && window.__unifiedAutofillButtonInstance) || null;
+                    const targetEl = (btnInst && btnInst.isUsableFocusedField?.(btnInst.lastFocusedField))
+                        ? btnInst.lastFocusedField
+                        : ((typeof window !== 'undefined' && window.__jobOrbitLastFocusedField) || null);
+                    const res = await orch.start({ profile: request.profile || {}, mode: request.mode || 'simple', targetElement: targetEl });
+                    return {
+                        success: true,
+                        filledCount: res?.data?.filled ?? res?.stats?.filled ?? 0,
+                        missedFields: []
+                    };
+                }
+                return performAutofill(request.profile);
+            };
+            const result = runFastOrFallback();
             
             // Handle async response (from Google Forms)
             if (result instanceof Promise) {

@@ -23,6 +23,134 @@ window.UnifiedAutofillButton = class {
         this.instantBtn = null;
         this.toast = null;
         this.wrapperEl = null;
+        this.lastFocusedField = null;
+        this.lastFocusedAt = 0;
+        this._focusTrackingAttached = false;
+    }
+
+    /**
+     * Returns true if the node belongs to Job Orbit's own floating toolbar or Shadow DOM overlay.
+     */
+    isExtensionUiElement(node) {
+        if (!node) return false;
+        let cur = node;
+        while (cur) {
+            if (cur.id === this.buttonId || cur.id === 'ats-agent-ghost-overlay' || cur.id === 'ats-unified-autofill-button') {
+                return true;
+            }
+            if (typeof cur.closest === 'function') {
+                if (cur.closest(`#${this.buttonId}, #ats-agent-ghost-overlay, #ats-unified-autofill-button`)) {
+                    return true;
+                }
+            }
+            const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+            if (root && root.host && root.host !== cur) {
+                cur = root.host;
+                continue;
+            }
+            cur = cur.parentElement || null;
+        }
+        return false;
+    }
+
+    /**
+     * Resolve a real editable/selectable form control from a DOM focus or click event target.
+     */
+    resolveFormFieldTarget(target) {
+        if (!target || typeof target !== 'object') return null;
+        const isValidControl = (el) => {
+            if (!el || el.disabled) return false;
+            const tag = String(el.tagName || '').toUpperCase();
+            if (tag === 'INPUT') {
+                const t = String(el.type || 'text').toLowerCase();
+                return !['hidden', 'submit', 'button', 'image', 'reset'].includes(t);
+            }
+            if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+            if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') return true;
+            const role = String(el.getAttribute?.('role') || '').toLowerCase();
+            return ['combobox', 'textbox', 'radio', 'listbox', 'checkbox'].includes(role);
+        };
+
+        if (isValidControl(target)) return target;
+
+        if (typeof target.closest === 'function') {
+            const directMatch = target.closest('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]), textarea, select, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="radio"], [role="checkbox"]');
+            if (isValidControl(directMatch)) return directMatch;
+
+            const lbl = target.closest('label');
+            if (lbl) {
+                const forId = lbl.getAttribute?.('for');
+                if (forId && typeof document !== 'undefined') {
+                    const bound = document.getElementById(forId);
+                    if (isValidControl(bound)) return bound;
+                }
+                const nested = lbl.querySelector?.('input, textarea, select, [role="radio"], [role="checkbox"]');
+                if (isValidControl(nested)) return nested;
+            }
+        }
+        return null;
+    }
+
+    isUsableFocusedField(el) {
+        if (!el || el.disabled) return false;
+        if (el.isConnected === false) return false;
+        if (typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0 && !el.offsetParent) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Track user-focused / clicked form fields globally while ignoring extension Shadow DOM UI.
+     */
+    setupFocusedFieldTracking() {
+        if (this._focusTrackingAttached || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+            return;
+        }
+        this._focusTrackingAttached = true;
+
+        const isEventInExtensionUi = (e) => {
+            if (typeof e?.composedPath === 'function') {
+                const path = e.composedPath();
+                if (Array.isArray(path) && path.some(n => this.isExtensionUiElement(n))) {
+                    return true;
+                }
+            }
+            return this.isExtensionUiElement(e?.target);
+        };
+
+        document.addEventListener('focusin', (e) => {
+            if (isEventInExtensionUi(e)) return;
+            const ctrl = this.resolveFormFieldTarget(e.target);
+            if (ctrl) {
+                this.lastFocusedField = ctrl;
+                this.lastFocusedAt = Date.now();
+                if (typeof window !== 'undefined') window.__jobOrbitLastFocusedField = ctrl;
+            }
+        }, true);
+
+        document.addEventListener('click', (e) => {
+            if (isEventInExtensionUi(e)) return;
+            const ctrl = this.resolveFormFieldTarget(e.target);
+            if (ctrl) {
+                this.lastFocusedField = ctrl;
+                this.lastFocusedAt = Date.now();
+                if (typeof window !== 'undefined') window.__jobOrbitLastFocusedField = ctrl;
+            } else {
+                this.lastFocusedField = null;
+                this.lastFocusedAt = 0;
+                if (typeof window !== 'undefined') window.__jobOrbitLastFocusedField = null;
+            }
+        }, true);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                this.lastFocusedField = null;
+                this.lastFocusedAt = 0;
+                if (typeof window !== 'undefined') window.__jobOrbitLastFocusedField = null;
+            }
+        }, true);
     }
 
     /**
@@ -45,6 +173,7 @@ window.UnifiedAutofillButton = class {
 
         await this.loadPreferences();
         this.injectButton();
+        this.setupFocusedFieldTracking();
         this.startMonitoring();
         this.setupStorageListeners();
         // Clear any old active session flag on page load so reload NEVER auto-starts
@@ -550,7 +679,17 @@ window.UnifiedAutofillButton = class {
                 iconSpan.classList.remove('spinner');
             }
             if (textSpan) textSpan.textContent = 'Run Agent';
-            if (this.instantBtn) this.instantBtn.style.display = 'flex';
+            if (this.instantBtn) {
+                this.instantBtn.style.display = 'flex';
+                this.instantBtn.classList.remove('loading');
+                const instIcon = this.instantBtn.querySelector('.btn-icon');
+                const instText = this.instantBtn.querySelector('.btn-text');
+                if (instIcon) {
+                    instIcon.textContent = '⚡';
+                    instIcon.classList.remove('spinner');
+                }
+                if (instText) instText.textContent = 'Instant';
+            }
         }
     }
 
@@ -651,30 +790,36 @@ window.UnifiedAutofillButton = class {
         }
         this.isProcessing = true;
         
-        console.log(`[UnifiedButton] 🚀 Starting autofill process in ${mode} mode...`);
+        const capturedTarget = (mode === 'simple' || mode === 'instant')
+            ? (customOptions.targetElement || (this.isUsableFocusedField(this.lastFocusedField) ? this.lastFocusedField : null))
+            : null;
+
+        console.log(`[UnifiedButton] 🚀 Starting autofill process in ${mode} mode...${capturedTarget ? ' (targeted field selected)' : ''}`);
 
         if (mode === 'autonomous') {
             this.setRunningState(true);
         } else {
             // Show simple loading state for instant mode
-            btnEl.classList.add('loading');
-            const textSpan = btnEl.querySelector('.btn-text');
-            if (textSpan) textSpan.textContent = 'Filling...';
-            const iconSpan = btnEl.querySelector('.btn-icon');
-            if (iconSpan) {
-                iconSpan.textContent = '⏳';
-                iconSpan.classList.add('spinner');
+            if (btnEl) {
+                btnEl.classList.add('loading');
+                const textSpan = btnEl.querySelector('.btn-text');
+                if (textSpan) textSpan.textContent = 'Filling...';
+                const iconSpan = btnEl.querySelector('.btn-icon');
+                if (iconSpan) {
+                    iconSpan.textContent = '⏳';
+                    iconSpan.classList.add('spinner');
+                }
             }
         }
         
         try {
             // Get profile from storage (check multiple storage keys)
-            chrome.storage.local.get(['autofillProfile', 'user_profile', 'profile', 'candidate_profile'], (result) => {
-                const profile = result.autofillProfile || result.user_profile || result.profile || result.candidate_profile || {};
+            chrome.storage.local.get(['autofillProfile', 'userProfile', 'user_profile', 'profile', 'candidate_profile'], (result) => {
+                const profile = result.autofillProfile || result.userProfile || result.user_profile || result.profile || result.candidate_profile || {};
                 
-                console.log('[UnifiedButton] 📦 Profile:', profile ? `present (${Object.keys(profile).length} keys)` : 'MISSING');
+                console.log('[UnifiedButton] 📦 Profile:', profile ? `present (${Object.keys(profile).length} keys)` : 'EMPTY');
                 
-                if (!profile || Object.keys(profile).length === 0) {
+                if (mode === 'autonomous' && (!profile || Object.keys(profile).length === 0)) {
                     console.warn('[UnifiedButton] ⚠️ No profile in storage');
                     this.showToast(toastEl, 'Please fill profile in popup first!', 'error');
                     this.setRunningState(false);
@@ -693,7 +838,7 @@ window.UnifiedAutofillButton = class {
                     const orchestrator = new OrchClass();
                     this.activeOrchestrator = orchestrator;
                     
-                    const startOptions = Object.assign({ profile, mode }, customOptions);
+                    const startOptions = Object.assign({ profile, mode, targetElement: capturedTarget }, customOptions);
                     orchestrator.start(startOptions).then(result => {
                         console.log('[UnifiedButton] ✅ Autofill done:', result);
                         
@@ -702,13 +847,15 @@ window.UnifiedAutofillButton = class {
                         if (filledCount > 0) {
                             this.showToast(toastEl, `✅ Filled ${filledCount} field${filledCount !== 1 ? 's' : ''}!`, 'success');
                         } else {
-                            this.showToast(toastEl, 'Scan complete', 'info');
+                            this.showToast(toastEl, mode === 'simple' ? 'No empty matching fields' : 'Scan complete', 'info');
                         }
                         
+                        this.isProcessing = false;
                         this.setRunningState(false);
                     }).catch(error => {
                         console.error('[UnifiedButton] ❌ Orchestrator error:', error.message);
                         this.showToast(toastEl, 'Autofill failed: ' + error.message, 'error');
+                        this.isProcessing = false;
                         this.setRunningState(false);
                     });
                     

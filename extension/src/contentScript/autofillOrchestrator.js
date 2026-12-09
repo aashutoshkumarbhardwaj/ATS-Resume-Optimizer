@@ -22,18 +22,23 @@ class AutofillOrchestrator {
             console.log('[Orchestrator] 🚀 Starting autofill workflow...');
             console.log('[Orchestrator] Options received:', options ? `${Object.keys(options).length} keys` : 'none');
 
-            // Route ALL autofill modes (Autonomous Visual Agent & Instant Autofill) through the unified
-            // high-precision AutonomousAgentOrchestrator + PersonalAgentBrain pipeline.
+            // Route Autonomous mode through AutonomousAgentOrchestrator.start(),
+            // while Instant / simple mode runs the isolated one-shot runInstantFill() flow.
             const AgentClass = (typeof window !== 'undefined' && window.AutonomousAgentOrchestrator) || (typeof AutonomousAgentOrchestrator !== 'undefined' ? AutonomousAgentOrchestrator : null);
             if (AgentClass) {
-                const isVisual = !!(options.mode === 'autonomous' || options.visualAgent || options.autonomousMode);
-                console.log(`[Orchestrator] 🧠 Routing to unified high-precision engine (visual=${isVisual})...`);
+                const isInstant = options.mode === 'simple' || options.mode === 'instant' || options.fastMode === true;
+                const isVisual = !isInstant && !!(options.mode === 'autonomous' || options.visualAgent || options.autonomousMode);
                 const agent = new AgentClass();
+                if (isInstant && typeof agent.runInstantFill === 'function') {
+                    console.log('[Orchestrator] ⚡ Routing Instant mode to isolated runInstantFill()...');
+                    return await agent.runInstantFill(options);
+                }
+                console.log(`[Orchestrator] 🧠 Routing to unified high-precision engine (visual=${isVisual})...`);
                 return await agent.start({
                     ...options,
                     mode: 'autonomous',
                     visualAgent: isVisual,
-                    fastMode: !isVisual
+                    fastMode: false
                 });
             }
 

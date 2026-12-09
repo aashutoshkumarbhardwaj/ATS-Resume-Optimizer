@@ -55,7 +55,7 @@
                             city: '',
                             state: '',
                             zip: '',
-                            country: 'United States'
+                            country: ''
                         },
                         socials: {
                             linkedin: '',
@@ -69,12 +69,12 @@
                         currentTitle: '',
                         currentCompany: '',
                         yearsOfExperience: '',
-                        noticePeriod: 'Immediately',
+                        noticePeriod: '',
                         expectedSalary: '',
-                        workAuthorization: 'Yes',
-                        sponsorshipRequired: 'No',
-                        willingToRelocate: 'Yes',
-                        preferredLocation: 'Remote'
+                        workAuthorization: '',
+                        sponsorshipRequired: '',
+                        willingToRelocate: '',
+                        preferredLocation: ''
                     },
                     skills: {
                         languages: [],
@@ -92,7 +92,7 @@
                         gpa: ''
                     },
                     demographics: {
-                        gender: 'Male',
+                        gender: '',
                         raceEthnicity: 'Decline to Self-Identify',
                         veteranStatus: 'I am not a protected veteran',
                         disabilityStatus: 'No, I do not have a disability'
@@ -319,7 +319,11 @@
                     this.normalizeText(q.question) === this.normalizeText(item.question)
                 );
                 if (!exists) {
-                    this.recordQA(item.question, item.answer, item.canonicalIntent, { source: 'canonical_seed', confidence: 1.0 });
+                    this.recordQA(item.question, item.answer, item.canonicalIntent, {
+                        source: 'canonical_seed',
+                        confidence: 0.4,
+                        isPlaceholderSeed: true
+                    });
                 }
             }
         }
@@ -364,7 +368,8 @@
                     canonicalIntent: canonicalIntent || this.inferIntent(question),
                     question: question.trim(),
                     answer: cleanAns,
-                    confidence: metadata.confidence || 0.95,
+                    confidence: metadata.confidence ?? 0.95,
+                    isPlaceholderSeed: Boolean(metadata.isPlaceholderSeed),
                     occurrenceCount: 1,
                     source: metadata.source || 'user_interaction',
                     lastUsed: new Date().toISOString()
@@ -397,49 +402,87 @@
                 return true;
             };
 
-            // 1. Direct Intent Match from Q&A Graph (ONLY for specific non-generic intents)
+            const factualOverrideIntents = new Set([
+                'location', 'present_location', 'current_location', 'city', 'state', 'country',
+                'current_salary', 'expected_salary', 'salary_expectations', 'notice_period', 'gender'
+            ]);
+            const isFactualOverrideQuery = factualOverrideIntents.has(String(intent || '').toLowerCase()) ||
+                /\b(location|present\s*location|current\s*location|city|state|country|current\s*salary|expected\s*salary|salary\s*expectations?|ctc|notice\s*period|gender)\b/i.test(cleanQ);
+            const isSeedNodeBlocked = (node) => Boolean((node.isPlaceholderSeed || node.source === 'canonical_seed') && isFactualOverrideQuery);
+
+            // 1. Direct Intent Match from Q&A Graph (ONLY for specific non-generic intents, never letting placeholder seeds override factual profile fields)
             if (isSpecificIntent) {
-                const intentMatch = this.graph.nodes.qaGraph.find(n => n.canonicalIntent === intent && isValidForQuestion(n.answer));
+                const intentMatch = this.graph.nodes.qaGraph.find(n =>
+                    n.canonicalIntent === intent &&
+                    !isSeedNodeBlocked(n) &&
+                    isValidForQuestion(n.answer)
+                );
                 if (intentMatch) {
-                    return { answer: intentMatch.answer, confidence: intentMatch.confidence || 0.9, source: 'qa_graph_intent' };
+                    return {
+                        answer: intentMatch.answer,
+                        confidence: intentMatch.isPlaceholderSeed ? (intentMatch.confidence ?? 0.4) : (intentMatch.confidence ?? 0.9),
+                        isPlaceholderSeed: Boolean(intentMatch.isPlaceholderSeed || intentMatch.source === 'canonical_seed'),
+                        source: 'qa_graph_intent'
+                    };
                 }
             }
 
-            // 2. Exact or High-Confidence Semantic Question Match from Q&A Graph
+            // 2. Exact or High-Confidence Semantic Question Match from Q&A Graph (Jaccard >= 0.85 for canonical/semantic seeds)
             if (cleanQ) {
                 const qTokens = cleanQ.split(/\s+/).filter(w => w.length > 2 && !/^(the|and|are|you|for|with|this|that|your|what|how|from|about|have|will)$/.test(w));
                 let bestNode = null;
                 let highestOverlap = 0;
 
                 for (const node of this.graph.nodes.qaGraph) {
+                    if (isSeedNodeBlocked(node)) continue;
                     if (!isValidForQuestion(node.answer)) continue;
                     const nodeQ = this.normalizeText(node.question);
                     if (!nodeQ) continue;
+                    const isPlaceholder = Boolean(node.isPlaceholderSeed || node.source === 'canonical_seed');
 
                     if (nodeQ === cleanQ) {
-                        return { answer: node.answer, confidence: 0.98, source: 'qa_graph_exact' };
+                        return {
+                            answer: node.answer,
+                            confidence: isPlaceholder ? (node.confidence ?? 0.4) : 0.98,
+                            isPlaceholderSeed: isPlaceholder,
+                            source: 'qa_graph_exact'
+                        };
                     }
-                    if (nodeQ.length >= 8 && cleanQ.length >= 8 && (nodeQ.includes(cleanQ) || cleanQ.includes(nodeQ))) {
+                    if (!isPlaceholder && nodeQ.length >= 8 && cleanQ.length >= 8 && (nodeQ.includes(cleanQ) || cleanQ.includes(nodeQ))) {
                         const lenRatio = Math.min(nodeQ.length, cleanQ.length) / Math.max(nodeQ.length, cleanQ.length);
                         if (lenRatio >= 0.8) {
-                            return { answer: node.answer, confidence: 0.92, source: 'qa_graph_substring' };
+                            return {
+                                answer: node.answer,
+                                confidence: 0.92,
+                                isPlaceholderSeed: false,
+                                source: 'qa_graph_substring'
+                            };
                         }
                     }
 
-                    // Semantic token overlap (Jaccard similarity >= 0.65)
+                    // Semantic token overlap (strict Jaccard >= 0.85 for canonical placeholder seeds, 0.65 for confirmed Q&A)
                     const nodeTokens = new Set(nodeQ.split(/\s+/).filter(w => w.length > 2 && !/^(the|and|are|you|for|with|this|that|your|what|how|from|about|have|will)$/.test(w)));
+                    const minJaccard = isPlaceholder ? 0.85 : 0.65;
                     if (qTokens.length > 0 && nodeTokens.size > 0) {
                         const common = qTokens.filter(t => nodeTokens.has(t));
                         const score = common.length / Math.max(qTokens.length, nodeTokens.size);
-                        if (score > highestOverlap && score >= 0.65) {
+                        if (score > highestOverlap && score >= minJaccard) {
                             highestOverlap = score;
                             bestNode = node;
                         }
                     }
                 }
 
-                if (bestNode && highestOverlap >= 0.65) {
-                    return { answer: bestNode.answer, confidence: 0.85 + (highestOverlap * 0.1), source: 'qa_graph_semantic_overlap' };
+                if (bestNode) {
+                    const isPlaceholder = Boolean(bestNode.isPlaceholderSeed || bestNode.source === 'canonical_seed');
+                    if (highestOverlap >= (isPlaceholder ? 0.85 : 0.65)) {
+                        return {
+                            answer: bestNode.answer,
+                            confidence: isPlaceholder ? (bestNode.confidence ?? 0.4) : (0.85 + (highestOverlap * 0.1)),
+                            isPlaceholderSeed: isPlaceholder,
+                            source: 'qa_graph_semantic_overlap'
+                        };
+                    }
                 }
             }
 

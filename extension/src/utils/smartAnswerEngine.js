@@ -20,7 +20,7 @@ const SmartAnswerEngine = (() => {
         { name: 'notice_period', patterns: [/notice period/i, /when.{0,20}(start|available|join)/i, /earliest.{0,15}(start|available)/i, /availability/i] },
         { name: 'location',      patterns: [/relocat/i, /willing to.{0,20}(travel|move)/i, /work.{0,15}(remote|onsite|hybrid)/i] },
         { name: 'achievement',   patterns: [/greatest achievement/i, /proud.{0,15}accomplishment/i, /describe.{0,15}success/i] },
-        { name: 'challenge',     patterns: [/challenge.{0,20}(faced|overcome)/i, /difficult.{0,15}situation/i, /tough.{0,20}(time|project)/i] },
+        { name: 'challenge',     patterns: [/challenge.{0,20}(faced|overcome)/i, /\btechnical\s+challenge\b/i, /\bchallenge\b/i, /difficult.{0,15}situation/i, /tough.{0,20}(time|project)/i] },
         { name: 'team',          patterns: [/team.{0,15}(work|player)/i, /work.{0,15}(with others|collaborat)/i] },
         { name: 'goal',          patterns: [/career goal/i, /where.{0,20}(5|five|10|ten) year/i, /long.{0,10}term goal/i] },
         { name: 'open',          patterns: [/.+\?/] }
@@ -142,17 +142,17 @@ const SmartAnswerEngine = (() => {
                 : (p?.expectedCTC?.trim() || p?.expected_salary?.trim());
             const digits = (ctc || '').replace(/,/g, '').match(/\d+/);
             if (digits) return digits[0];
-            const isIndia = /india/i.test(p?.country || '');
-            return isIndia ? (isCurrent ? '400000' : '600000') : (isCurrent ? '65000' : '80000');
+            return null;
         },
         notice_period(r, p) {
             const np = p?.noticePeriod?.trim() || p?.notice_period?.trim();
             return np && np.length > 0
                 ? trim100(`My notice period is ${np}, and I can ensure a comprehensive transition with my current team.`)
-                : trim100(`I am available to join within 2 to 4 weeks (or immediately depending on final formalities), ensuring a seamless and prompt onboarding.`);
+                : null;
         },
         location(r, p, subject, question, context = {}) {
-            const mode = p?.workMode || p?.work_mode || 'flexible (remote, hybrid, or onsite)';
+            const mode = p?.workMode || p?.work_mode;
+            if (!mode) return null;
             return trim100(`I am fully open to ${mode} working arrangements. I have extensive experience collaborating asynchronously across distributed time zones as well as on-site teams.`);
         },
         achievement(r, p) {
@@ -160,10 +160,14 @@ const SmartAnswerEngine = (() => {
             if (bullet) {
                 return trim100(`A defining achievement in my career was when I ${bullet.replace(/^[•\-\*]\s*/, '').toLowerCase().trim()} This delivered measurable business impact and demonstrated my ability to solve critical engineering challenges.`);
             }
-            return trim100(`I led the architectural revamp of core services, reducing system latency by 35% and improving uptime. By aligning cross-functional teams and implementing automated tests, we delivered on time with zero production incidents.`);
+            return null;
         },
         challenge(r, p) {
-            return trim100(`When confronted with a mission-critical production bottleneck under tight delivery constraints, I performed root-cause profiling, isolated the performance blocker, and engineered an optimized caching layer. This reduced load times by 40% while preserving data consistency.`);
+            const bullet = r.experience?.[0]?.bullets?.[0] || r.experience?.[1]?.bullets?.[0] || null;
+            if (bullet) {
+                return trim100(`When solving a challenging production problem, I applied systematic profiling and root-cause analysis—building on my experience where I ${bullet.replace(/^[•\-\*]\s*/, '').toLowerCase().trim()}—to resolve the issue reliably.`);
+            }
+            return null;
         },
         team(r, p) {
             return trim100(`I excel in collaborative engineering teams. I advocate for open technical reviews, transparent communication, and mutual accountability. I mentor teammates when possible while continuously learning from collective domain insights.`);
@@ -205,17 +209,45 @@ const SmartAnswerEngine = (() => {
         return 80;
     }
 
+    function isBehavioralEssayPrompt(question = '', context = {}, opts = {}) {
+        if (opts.questionKind === 'BEHAVIORAL_ESSAY') return true;
+        if (opts.questionKind === 'FACTUAL_PROFILE' || opts.questionKind === 'UNKNOWN_FACTUAL') return false;
+        if (opts.isTextArea === true || context.isTextArea === true) return true;
+        const q = String(question || '').trim();
+        return /\b(why\s+(?:do\s+you\s+want|are\s+you\s+interested|this\s+company|join|our\s+company|should\s*we\s*hire)|tell\s+(?:us|me)\s+about\s+(?:yourself|a\s+time|a\s+project|an\s+achievement|a\s+challenge)|describe\s+(?:a|your|an)|what\s+makes\s+you\s+(?:a\s+)?(?:good|great)\s+fit|career\s*goals?|strengths?|weaknesses?|greatest\s*achievement|biggest\s*challenge|cover\s*letter)\b/i.test(q);
+    }
+
     return {
-        generate(question, resumeData = {}, profile = {}, context = {}) {
+        generate(question, resumeData = {}, profile = {}, context = {}, opts = {}) {
             const { category, subject } = classify(question);
-            const generator = GENERATORS[category] || GENERATORS.open;
-            let answer;
-            try { answer = generator(resumeData, profile, subject, question, context); }
-            catch (e) { answer = GENERATORS.open(resumeData, profile, null, question, context); }
-            return { answer: answer || '', category, confidence: scoreConfidence(category, resumeData, subject) };
+            const behavioralOk = isBehavioralEssayPrompt(question, context, opts);
+
+            // Strict restriction: never allow GENERATORS.open on single-line or UNKNOWN_FACTUAL inputs
+            if (opts.questionKind === 'UNKNOWN_FACTUAL' || opts.questionKind === 'FACTUAL_PROFILE') {
+                return { answer: null, category, confidence: 0 };
+            }
+            if (category === 'open' && !behavioralOk) {
+                return { answer: null, category: 'unknown_factual', confidence: 0 };
+            }
+
+            const generator = GENERATORS[category] || (behavioralOk ? GENERATORS.open : null);
+            if (!generator) {
+                return { answer: null, category, confidence: 0 };
+            }
+
+            let answer = null;
+            try {
+                answer = generator(resumeData, profile, subject, question, context);
+            } catch (e) {
+                answer = null;
+            }
+            if (!answer) {
+                return { answer: null, category, confidence: 0 };
+            }
+            return { answer, category, confidence: scoreConfidence(category, resumeData, subject) };
         },
-        generateAll(questions, resumeData = {}, profile = {}, context = {}) {
-            return questions.map(q => ({ ...q, ...this.generate(q.question, resumeData, profile, context) }));
+        generateAll(questions, resumeData = {}, profile = {}, context = {}, opts = {}) {
+            return questions.map(q => ({ ...q, ...this.generate(q.question, resumeData, profile, context, opts) }));
         }
     };
 })();

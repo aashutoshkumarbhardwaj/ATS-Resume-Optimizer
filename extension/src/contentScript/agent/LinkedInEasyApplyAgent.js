@@ -279,82 +279,106 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
     }
 
     /**
-     * High-accuracy resolution for Yes/No, Radio, and Binary screening questions
+     * Evidence-backed resolution for Yes/No, Radio, and Binary screening questions.
+     * Returns null (never blindly 'Yes' or options[0]) when evidence is absent.
      */
     resolveYesNoOrRadio(questionText, options = [], brain = null) {
         const q = (questionText || '').toLowerCase().trim();
-        const optLower = options.map(o => String(o).toLowerCase().trim());
-        const isYesNo = optLower.some(o => o === 'yes' || o === 'true') && optLower.some(o => o === 'no' || o === 'false');
+        const p = brain?.profile || {};
+        const normBool = (val) => {
+            if (val === true) return 'Yes';
+            if (val === false) return 'No';
+            const s = String(val ?? '').trim().toLowerCase();
+            if (/^(yes|true|y|1)$/i.test(s)) return 'Yes';
+            if (/^(no|false|n|0)$/i.test(s)) return 'No';
+            return null;
+        };
 
-        // Sponsorship / Visa requirements -> Candidate does NOT require sponsorship unless profile states otherwise
+        // 1. Sponsorship / Visa requirements
         if (/require.*sponsor|sponsorship|visa.*support|work.*visa/i.test(q)) {
-            const needSponsor = Boolean(brain?.profile?.require_sponsorship);
-            return needSponsor ? 'Yes' : 'No';
+            return normBool(p.require_sponsorship);
         }
 
-        // Work authorization / legal eligibility -> YES
+        // 2. Work authorization / legal eligibility (verified by work_authorization OR explicit matching profile country)
         if (/authorized|legally\s*authorized|eligible\s*to\s*work|right\s*to\s*work/i.test(q)) {
-            return 'Yes';
+            const explicitAuth = normBool(p.work_authorization);
+            if (explicitAuth) return explicitAuth;
+            if (p.country && q.includes(String(p.country).toLowerCase())) {
+                return 'Yes';
+            }
+            return null;
         }
 
-        // Age 18+ requirement -> YES
+        // 3. Standard legal / compliance declarations (age 18+, background check consent, non-compete)
         if (/18\s*years|at\s*least\s*18|legal\s*age/i.test(q)) {
             return 'Yes';
         }
-
-        // Background check / drug screen / reference checks -> YES
-        if (/background\s*check|drug\s*screen|reference\s*check|consent.*background|verify.*background/i.test(q)) {
+        if (/background\s*(?:check|verification|screening)|drug\s*screen|reference\s*check|consent.*background|verify.*background/i.test(q)) {
             return 'Yes';
         }
-
-        // Commute / Relocation / On-site / Hybrid comfort -> YES
-        if (/comfort.*(?:commute|travel|on-site|onsite|hybrid|in-person)|willing.*(?:commute|relocate|travel)|able\s*to\s*commute|reside/i.test(q)) {
-            return 'Yes';
-        }
-
-        // Degrees / High school / Bachelor / Graduation -> YES
-        if (/bachelor|degree|high\s*school|diploma|graduat|completed.*education/i.test(q)) {
-            return 'Yes';
-        }
-
-        // Valid Driver's license -> YES
-        if (/driver(?:'s)?\s*license|driving\s*license|valid\s*license/i.test(q)) {
-            return 'Yes';
-        }
-
-        // Experience / Comfort with skills or tools -> YES
-        if (/experience\s*(?:with|in)|comfortable\s*using|proficient\s*in|familiar\s*with/i.test(q)) {
-            return 'Yes';
-        }
-
-        // Prior employment at company -> NO
-        if (/previously\s*employed|worked\s*for|former\s*employee|ever\s*worked\s*(?:at|for)/i.test(q)) {
-            return 'No';
-        }
-
-        // Non-compete agreement -> NO
         if (/non-?compete|restrictive\s*covenant|confidentiality\s*agreement/i.test(q)) {
             return 'No';
         }
 
-        // Misconduct / criminal history / disbarment -> NO
-        if (/convicted|felon|misconduct|debarred|terminated\s*for\s*cause/i.test(q)) {
-            return 'No';
+        // 4. Commute / Relocation
+        if (/comfort.*(?:commute|travel|on-site|onsite|hybrid|in-person)|willing.*(?:commute|relocate|travel)|able\s*to\s*commute|relocat/i.test(q)) {
+            return normBool(p.willing_to_relocate);
         }
 
-        // General willingness ("Are you willing / able / comfortable") -> YES
-        if (/are\s*you\s*(?:willing|able|comfortable|ready|open)/i.test(q)) {
-            return 'Yes';
+        // 5. Driver's license / external certifications (strictly profile/resume-backed, never guessed)
+        if (/driver(?:'s)?\s*license|driving\s*license/i.test(q)) {
+            return normBool(p.drivers_license || p.customFields?.["Driver's License"]);
         }
 
-        // Fallback for general Yes/No: default to Yes for positive qualification
-        if (isYesNo) {
-            return 'Yes';
+        // 6. Degrees / Education backed by profile or resumeData
+        if (/bachelor|degree|high\s*school|diploma|graduat|completed.*education/i.test(q)) {
+            if (p.degree || p.university || p.graduation_year || (Array.isArray(brain?.resumeData?.education) && brain.resumeData.education.length > 0)) {
+                return 'Yes';
+            }
+            return null;
         }
 
-        // For non-binary radio: pick first option that is not decline/negative
-        const valid = options.find(o => !/decline|prefer\s*not|don't\s*wish/i.test(o));
-        return valid || options[0] || null;
+        // 7. Tool / skill / technology binary questions -> verify strictly against profile.skills + resumeData.skills + resumeText
+        const skillMatch = q.match(/(?:have\s+you\s+(?:ever\s+)?used|experience\s*(?:with|in|using)|comfortable\s*(?:using|with)|proficient\s*(?:in|with)|familiar(?:ity)?\s*with|do\s+you\s+know)\s+([a-z0-9+#.\-/\s,]{2,55}?)(?:\?|$)/i);
+        if (skillMatch && skillMatch[1]) {
+            const rawTarget = skillMatch[1].trim().toLowerCase();
+            const skillTokens = rawTarget.split(/\s*(?:,|\/|\band\b|\bor\b)\s*/).map(t => t.trim()).filter(t => t.length >= 2);
+            if (skillTokens.length > 0) {
+                const corpus = [
+                    p.skills || '',
+                    Array.isArray(brain?.resumeData?.skills) ? brain.resumeData.skills.join(' ') : '',
+                    brain?.resumeText || '',
+                    ...(Array.isArray(brain?.resumeData?.experience)
+                        ? brain.resumeData.experience.map(e => `${e?.title || ''} ${(e?.bullets || []).join(' ')}`)
+                        : [])
+                ].join(' ').toLowerCase();
+
+                const matchedAll = skillTokens.every(targetTool => {
+                    const escaped = targetTool.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const boundaryRe = new RegExp(`(?:^|[\\s/:(),\\-])${escaped}(?=$|[\\s/:(),\\-.?*])`, 'i');
+                    return boundaryRe.test(corpus);
+                });
+                if (matchedAll) {
+                    return 'Yes';
+                }
+            }
+            return null;
+        }
+
+        // 6. Prior employment at company -> verified against knownCompanies when available
+        if (/previously\s*employed|worked\s*for|former\s*employee|ever\s*worked\s*(?:at|for)/i.test(q)) {
+            if (brain && typeof brain.isCandidateFormerEmployee === 'function') {
+                const compMatch = q.match(/(?:at|of|for|with)\s+([a-z0-9\s&.,-]+?)(?:\?|$)/i);
+                const comp = compMatch ? compMatch[1].trim() : '';
+                if (comp) {
+                    return brain.isCandidateFormerEmployee(comp) ? 'Yes' : 'No';
+                }
+            }
+            return null;
+        }
+
+        // Do NOT guess 'Yes' or options[0] on unknown/unverified questions
+        return null;
     }
 
     /**
@@ -550,10 +574,10 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         } else {
             const wasNumeric = /^\s*-?\d+(?:\.\d+)?\s*$/.test(currentVal);
             if (wasNumeric) {
-                corrected = /how\s*long|years|experience/i.test(label) ? `${currentVal} years` : (/notice/i.test(label) ? 'Immediate' : 'Negotiable');
+                corrected = /how\s*long|years|experience/i.test(label) ? `${currentVal} years` : null;
             } else {
                 const numMatch = currentVal.match(/(\d+(?:\.\d+)?)/);
-                corrected = numMatch ? numMatch[1] : (/salary|ctc|compensation/i.test(label) ? '600000' : (/notice/i.test(label) ? '0' : '2'));
+                corrected = numMatch ? numMatch[1] : null;
             }
         }
 
@@ -605,7 +629,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
 
             let chosenValue = this.resolveYesNoOrRadio(question, options, brain);
 
-            // Level 2 fallback: Consult brain if options aren't standard Yes/No
+            // Level 2 fallback: Consult brain if options aren't resolved deterministically
             if (!chosenValue && brain) {
                 const res = await brain.resolveAnswer(
                     { label: question, type: 'radio', options, element: radios[0] },
@@ -614,13 +638,30 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 if (res && res.value) chosenValue = String(res.value).trim();
             }
 
+            // Level 3 fallback: Prompt user ONLY if required, otherwise skip cleanly
+            const isRequiredGroup = Boolean(
+                radios.some(r => r.required || r.getAttribute?.('aria-required') === 'true') ||
+                question.includes('*') ||
+                /\brequired\b/i.test(question)
+            );
+            if (!chosenValue && isRequiredGroup && cursor && typeof cursor.askUser === 'function') {
+                const userAns = await cursor.askUser(question ? `${question} (*)` : 'Required Question (*)', options.slice(0, 8));
+                if (userAns && String(userAns).trim() !== '') {
+                    chosenValue = String(userAns).trim();
+                    if (brain && typeof brain.saveToMemory === 'function') {
+                        brain.saveToMemory(question, chosenValue, { type: 'radio', options }, { userConfirmed: true });
+                    }
+                }
+            }
+
             if (chosenValue) {
                 const targetVal = chosenValue.toLowerCase();
                 const matchIdx = radios.findIndex((r, idx) => {
                     const optTxt = (options[idx] || '').toLowerCase();
                     return optTxt === targetVal || optTxt.startsWith(targetVal) || targetVal.startsWith(optTxt);
                 });
-                const chosenRadio = radios[matchIdx >= 0 ? matchIdx : 0];
+                if (matchIdx < 0) continue;
+                const chosenRadio = radios[matchIdx];
                 const escapedRadioId = chosenRadio.id && (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(chosenRadio.id) : chosenRadio.id;
                 const clickTarget = (escapedRadioId && group.querySelector(`label[for="${escapedRadioId}"]`)) || chosenRadio.closest('label') || chosenRadio;
 
@@ -670,7 +711,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
 
             const constraints = this.extractFieldConstraints(el, modal);
 
-            // Numeric Experience & Salary Screening Questions (including Current Salary, Expected Salary, How many years, How long...)
+            // Numeric Experience & Salary Screening Questions (evidence-only: never fabricate '2')
             if (
                 /\b(?:how\s*many\s*(?:years|months)|years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*years|how\s*long\s*(?:have\s*you\s*been|did\s*you)|years?\s*(?:coding|programming|developing)|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|package|pay))\b/i.test(label) ||
                 constraints.pattern === '[0-9]*' ||
@@ -679,7 +720,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             ) {
                 const numericVal = brain && typeof brain.deriveNumericOrShortFallback === 'function'
                     ? brain.deriveNumericOrShortFallback(label, '', { ...constraints, forceNumeric: true, element: el })
-                    : String(parseInt(brain?.profile?.years_of_experience || '2', 10) || 2);
+                    : (brain?.profile?.years_of_experience ? String(parseInt(brain.profile.years_of_experience, 10) || '') : null);
                 if (numericVal && /^\d+(?:\.\d+)?$/.test(numericVal)) {
                     if (cursor) await cursor.moveTo(el);
                     await orch.trustedClick(el);
@@ -723,16 +764,30 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             }
 
             let val = res?.value;
-            // Fallback for empty required text fields in repair mode
-            if ((val === null || val === undefined || String(val).trim() === '') && isRepair) {
-                if (brain && typeof brain.deriveNumericOrShortFallback === 'function' && /salary|ctc|compensation|notice|experience|years|how\s*long|gpa|cgpa/i.test(label)) {
+            const isReqField = Boolean(
+                el.required ||
+                el.getAttribute?.('aria-required') === 'true' ||
+                /\*/.test(label) ||
+                /\brequired\b/i.test(label)
+            );
+
+            // In repair or missing-evidence state: NEVER fabricate '600000', '0', or 'N/A'.
+            // Prompt user interactively ONLY when required (*), otherwise skip cleanly.
+            if (val === null || val === undefined || String(val).trim() === '') {
+                if (isRepair && brain && typeof brain.deriveNumericOrShortFallback === 'function' && /salary|ctc|compensation|notice|experience|years|how\s*long|gpa|cgpa/i.test(label)) {
                     val = brain.deriveNumericOrShortFallback(label, '', { ...constraints, forceNumeric: true, element: el });
-                } else if (/salary|ctc|compensation/i.test(label)) {
-                    val = '600000';
-                } else if (/notice/i.test(label)) {
-                    val = '0';
-                } else {
-                    val = 'N/A';
+                }
+                if ((val === null || val === undefined || String(val).trim() === '') && isReqField && cursor && typeof cursor.askUser === 'function') {
+                    const userChoice = await cursor.askUser(
+                        label ? `${label.replace(/[\*:]+/g, '').trim()} (*)` : 'Required Field (*)',
+                        options.slice(0, 8)
+                    );
+                    if (userChoice && String(userChoice).trim() !== '') {
+                        val = String(userChoice).trim();
+                        if (brain && typeof brain.saveToMemory === 'function') {
+                            brain.saveToMemory(label, val, { element: el, type: el.tagName === 'SELECT' ? 'select' : (el.type || 'text'), options }, { userConfirmed: true });
+                        }
+                    }
                 }
             }
 

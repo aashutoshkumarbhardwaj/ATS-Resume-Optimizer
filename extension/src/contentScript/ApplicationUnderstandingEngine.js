@@ -1180,7 +1180,7 @@ class FieldClassifier {
                 patterns: [
                     'address', 'street address', 'street', 'residential address',
                     'home address', 'current address', 'permanent address', 'mailing address',
-                    'correspondence address', 'full address', 'complete address', 'location',
+                    'correspondence address', 'full address', 'complete address',
                     'residence', 'address line', 'address 1', 'address line 1',
                     'street name', 'house number', 'apartment', 'flat', 'building'
                 ],
@@ -1331,12 +1331,14 @@ class FieldClassifier {
                 confidence: 0.95
             },
 
-            social_network: {
+            social_other: {
                 patterns: [
-                    'other social network', 'social network', 'social media',
-                    'social profile', 'other social', 'other profile', 'social link',
-                    'social media link', 'x profile', 'x (fka twitter)'
+                    'other social', 'other social network', 'social network', 'social media',
+                    'social profile', 'social link', 'social media link',
+                    'github', 'twitter', 'portfolio', 'website',
+                    'x profile', 'x (fka twitter)'
                 ],
+                exclude: ['linkedin'],
                 confidence: 0.92
             },
             
@@ -1345,7 +1347,7 @@ class FieldClassifier {
                 patterns: [
                     'years of experience', 'experience', 'yoe', 'total experience',
                     'work experience', 'professional experience', 'experience years',
-                    'years experience', 'how many years', 'exp', 'years in industry',
+                    'years experience', 'how many years', 'years in industry',
                     'career experience', 'overall experience', 'relevant experience',
                     'years of work experience', 'total years', 'work years'
                 ],
@@ -1768,6 +1770,9 @@ class FieldClassifier {
         let bestConfidence = 0;
 
         for (const [intent, config] of Object.entries(this.intentPatterns)) {
+            if (config.exclude && config.exclude.some(ex => this.hasBoundaryMatch(label, ex))) {
+                continue;
+            }
             for (const pattern of config.patterns) {
                 const rawConfidence = this.calculateSimilarity(label, pattern);
                 const score = rawConfidence * config.confidence;
@@ -1790,8 +1795,8 @@ class FieldClassifier {
             }
         }
 
-        // Return best match or unknown
-        if (bestMatch && bestMatch.confidence > 0.6) {
+        // Return best match or unknown (strict threshold >= 0.75)
+        if (bestMatch && bestMatch.confidence >= 0.75) {
             return bestMatch;
         }
 
@@ -1804,17 +1809,35 @@ class FieldClassifier {
     }
 
     /**
+     * Symbol-safe word boundary check: prevents plain words from colliding with substrings
+     * (e.g. 'exp' matching 'Expected...', 'age' matching 'Language') while preserving
+     * technical tokens such as 'C++', 'C#', '.NET', and 'Node.js'.
+     */
+    hasBoundaryMatch(label, pattern) {
+        const lbl = String(label || '');
+        const pat = String(pattern || '').trim();
+        if (!lbl || !pat) return false;
+        const escapedPattern = pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const boundaryRegex = new RegExp(`(?:^|[\\s/:()\\-.,?*])${escapedPattern}(?=$|[\\s/:()\\-.,?*])`, 'i');
+        return boundaryRegex.test(lbl);
+    }
+
+    /**
      * Calculate similarity between label and pattern
      */
     calculateSimilarity(label, pattern) {
-        // Exact substring match
-        if (label.includes(pattern)) {
+        // Symbol-safe boundary match
+        if (this.hasBoundaryMatch(label, pattern)) {
             return 0.95;
         }
 
         // Word-based matching
-        const labelWords = label.split(/[\s\-_/]+/).filter(w => w.length > 0);
-        const patternWords = pattern.split(/[\s\-_/]+/).filter(w => w.length > 0);
+        const tokenize = (s) => String(s || '')
+            .split(/[\s/:(),?*]+/)
+            .map(w => w.replace(/^[.\-]+|[.,?*]+$/g, '').trim())
+            .filter(w => w.length > 0);
+        const labelWords = tokenize(label);
+        const patternWords = tokenize(pattern);
 
         const labelSet = new Set(labelWords);
         const patternSet = new Set(patternWords);

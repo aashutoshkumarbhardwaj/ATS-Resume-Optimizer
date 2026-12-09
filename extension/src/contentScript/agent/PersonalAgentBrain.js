@@ -58,6 +58,7 @@ class PersonalAgentBrain {
                 'userProfile', 'currentProfile', 'profile', 'user_profile', 'candidate_profile',
                 'parsedResume', 'uploadedResume', 'resume', 'default_resume', 'resumeData',
                 'ai_memory', 'aiAnswers', 'aiAnswerMemory', 'qa_cache', 'cf_qa_cache', 'activePersona', 'personas',
+                'strict_evidence_cleanup_v1',
                 'cf_worker_url', 'cfWorkerUrl', 'cloudflare_worker_url', 'cloudflareWorkerUrl',
                 'cf_account_id', 'cfAccountId', 'cf_api_token', 'cfApiToken', 'cf_model', 'cfModel',
                 'gemini_api_key', 'ai_agent_provider', 'groq_api_key',
@@ -120,13 +121,47 @@ class PersonalAgentBrain {
             };
 
             // Consolidate rich profile object (prioritize most specific non-empty values)
+            // Safe one-time cleanup of unconfirmed default values ('India', 'Male') from legacy storage
+            if (localData && localData.strict_evidence_cleanup_v1 !== true) {
+                let mutatedStorage = false;
+                const dirtyPatch = { strict_evidence_cleanup_v1: true };
+                const scrubUnconfirmedObj = (obj) => {
+                    if (!obj || typeof obj !== 'object') return false;
+                    let changed = false;
+                    if (obj.country === 'India' && !obj.country_user_confirmed && !obj.user_confirmed) {
+                        obj.country = '';
+                        changed = true;
+                    }
+                    if (obj.gender === 'Male' && !obj.gender_user_confirmed && !obj.user_confirmed) {
+                        obj.gender = '';
+                        changed = true;
+                    }
+                    return changed;
+                };
+                for (const key of ['autofillProfile', 'userProfile', 'currentProfile', 'profile', 'user_profile', 'candidate_profile']) {
+                    if (scrubUnconfirmedObj(localData[key])) {
+                        dirtyPatch[key] = localData[key];
+                        mutatedStorage = true;
+                    }
+                }
+                if (localData.jobOrbitSyncData?.profile && scrubUnconfirmedObj(localData.jobOrbitSyncData.profile)) {
+                    dirtyPatch.jobOrbitSyncData = localData.jobOrbitSyncData;
+                    mutatedStorage = true;
+                }
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === 'function') {
+                    try {
+                        chrome.storage.local.set(mutatedStorage ? dirtyPatch : { strict_evidence_cleanup_v1: true });
+                    } catch (e) {}
+                }
+            }
+
             this.profile = {
                 // Identity
                 full_name: pickVal('full_name', 'fullName', 'name', 'candidate_name'),
                 first_name: pickVal('first_name', 'firstName', 'given_name', 'givenName'),
                 last_name: pickVal('last_name', 'lastName', 'family_name', 'familyName', 'surname'),
                 preferred_name: pickVal('preferred_name', 'preferredName', 'nickname'),
-                gender: pickVal('gender', 'sex') || 'Male',
+                gender: pickVal('gender', 'sex') || '',
                 
                 // Contact
                 email: pickVal('email', 'userEmail', 'user_email', 'contact_email'),
@@ -134,6 +169,7 @@ class PersonalAgentBrain {
                 country_code: pickVal('country_code', 'countryCode', 'dial_code', 'dialCode', 'phone_country_code'),
                 
                 // Location
+                location: pickVal('location', 'city', 'currentCity'),
                 city: pickVal('city', 'location', 'currentCity'),
                 state: pickVal('state', 'province', 'region'),
                 country: pickVal('country', 'currentCountry') || '',
@@ -188,24 +224,26 @@ class PersonalAgentBrain {
                 )
             };
 
-            // Auto-detect Country and Country Code
+            // Auto-detect Country and Country Code ONLY when backed by explicit profile evidence (phone prefix or city/country)
             const phoneStr = this.profile.phone || '';
             if (!this.profile.country_code) {
-                if (phoneStr.startsWith('+91') || phoneStr.startsWith('91') || /india/i.test(this.profile.country)) {
+                if (phoneStr.startsWith('+91') || /^91\d{10}$/.test(phoneStr) || /india/i.test(this.profile.country)) {
                     this.profile.country_code = '+91';
                 } else if (phoneStr.startsWith('+1') || /united states|usa|us/i.test(this.profile.country)) {
                     this.profile.country_code = '+1';
                 } else if (phoneStr.startsWith('+44') || /united kingdom|uk/i.test(this.profile.country)) {
                     this.profile.country_code = '+44';
                 } else {
-                    this.profile.country_code = '+91';
+                    this.profile.country_code = '';
                 }
             }
             if (!this.profile.country) {
-                if (this.profile.country_code === '+91' || phoneStr.startsWith('+91') || /bengaluru|bangalore|delhi|mumbai|hyderabad|chennai|pune|noida|gurgaon|kolkata|ahmedabad|karnataka|maharashtra|tamil nadu|uttar pradesh/i.test(this.profile.city || '')) {
+                if (this.profile.country_code === '+91' || phoneStr.startsWith('+91') || /bengaluru|bangalore|delhi|mumbai|hyderabad|chennai|pune|noida|gurgaon|gurugram|kolkata|ahmedabad|karnataka|maharashtra|tamil nadu|uttar pradesh/i.test(this.profile.city || '')) {
                     this.profile.country = 'India';
-                } else {
-                    this.profile.country = 'India';
+                } else if (this.profile.country_code === '+1' || phoneStr.startsWith('+1')) {
+                    this.profile.country = 'United States';
+                } else if (this.profile.country_code === '+44' || phoneStr.startsWith('+44')) {
+                    this.profile.country = 'United Kingdom';
                 }
             }
 
@@ -448,14 +486,14 @@ class PersonalAgentBrain {
         if (!code) {
             const country = (this.profile.country || '').toLowerCase();
             const phone = (this.profile.phone || '');
-            if (country.includes('india') || phone.startsWith('+91') || phone.startsWith('91')) {
+            if (country.includes('india') || phone.startsWith('+91') || /^91\d{10}$/.test(phone)) {
                 code = '+91';
             } else if (country.includes('united states') || country.includes('usa') || phone.startsWith('+1')) {
                 code = '+1';
             } else if (country.includes('uk') || phone.startsWith('+44')) {
                 code = '+44';
             } else {
-                code = '+91';
+                return '';
             }
         }
         if (!formatWithPlus) {
@@ -484,18 +522,18 @@ class PersonalAgentBrain {
      */
     isEligibleInCountry(targetCountry) {
         if (!targetCountry) return (this.profile.work_authorization !== 'No');
-        const candCountry = (this.profile.country || 'India').toLowerCase();
+        const candCountry = (this.profile.country || '').toLowerCase();
         const normTarget = (targetCountry || '').toLowerCase();
-        if (normTarget.includes(candCountry) || candCountry.includes(normTarget)) {
+        if (candCountry && (normTarget.includes(candCountry) || candCountry.includes(normTarget))) {
             return true;
         }
         if (/india/i.test(candCountry) && /india/i.test(normTarget)) {
             return true;
         }
         if (/united\s*states|u\.?s\.?a?|america/i.test(normTarget)) {
-            return this.profile.work_authorization !== 'No';
+            return this.profile.work_authorization === 'Yes';
         }
-        return this.profile.work_authorization !== 'No';
+        return this.profile.work_authorization === 'Yes';
     }
 
     /**
@@ -529,14 +567,60 @@ class PersonalAgentBrain {
     }
 
     /**
+     * Classify a field question into FACTUAL_PROFILE, BEHAVIORAL_ESSAY, or UNKNOWN_FACTUAL
+     * so single-line/factual/unknown inputs are NEVER hijacked by essay generators.
+     */
+    classifyQuestionKind(cleanLabel, fieldData = {}) {
+        const label = String(cleanLabel || fieldData.label || fieldData.name || '').trim();
+        const intent = String(fieldData.semanticIntent?.intent || fieldData.intent || '').toLowerCase();
+        const tag = String(fieldData.element?.tagName || '').toUpperCase();
+        const isTextArea = fieldData.type === 'textarea' || tag === 'TEXTAREA';
+
+        const explicitFactualIntents = new Set([
+            'first_name', 'middle_name', 'last_name', 'full_name',
+            'email', 'phone', 'country_code',
+            'address', 'address_line_2', 'city', 'state', 'zip', 'country', 'present_location', 'preferred_location',
+            'linkedin', 'github', 'portfolio', 'twitter', 'social_other', 'social_network', 'resume_upload', 'resume_url',
+            'current_company', 'previous_company', 'current_title', 'ex_employee',
+            'years_of_experience', 'relevant_experience', 'skills', 'certifications', 'languages',
+            'expected_salary', 'current_salary', 'notice_period', 'earliest_date', 'start_date_preference',
+            'work_authorization', 'work_environment', 'employment_type',
+            'degree', 'major', 'university', 'graduation_year', 'gpa', 'education',
+            'gender', 'ethnicity', 'veteran_status', 'disability', 'criminal_record',
+            'reference_name', 'reference_email', 'reference_phone', 'reference_company', 'reference_relationship'
+        ]);
+
+        const explicitFactualRegex = /\b(first\s*name|middle\s*name|last\s*name|full\s*name|legal\s*name|e-?mail|phone|mobile|country\s*code|dial\s*code|present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|\baddress\b|zip|postal|pin\s*code|linkedin|github|twitter|\bx\b.*profile|portfolio|website|other\s*social|social\s*network|social\s*profile|social\s*media|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)|hourly\s*rate|notice\s*period|earliest\s*(?:start\s*)?date|start\s*date|joining\s*date|how\s*soon|cgpa|gpa|percentage|marks|graduation\s*year|grad\s*year|passing\s*year|completion\s*year|degree|university|college|school|branch|major|speciali[sz]ation|certif(?:ication|ied)|license|passport|pan\s*(?:card|number)?|aadhaar|roll\s*no|enrollment|gender|sex|ethnicity|veteran|disability|authorized\s*to\s*work|legal.*work|eligib(?:le|ility)|require.*sponsorship|visa\s*sponsorship|ever\s*worked\s*for|former\s*employee|essential\s*functions|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing)|years?\s*(?:of\s*)?(?:work\s*)?experience|yoe|if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|have\s*you\s*ever|do\s*you\s*(?:have|hold|possess|currently)|are\s*you\s*(?:willing|able|open|authorized|eligible|over\s*18))\b/i;
+
+        const explicitBehavioralRegex = /\b(why\s*(?:do\s*you\s*want|are\s*you\s*interested|this\s*company|join|our\s*company|should\s*we\s*hire|apply|here)|tell\s*(?:us|me)\s*about\s*(?:yourself|a\s*time|a\s*project|an\s*achievement|a\s*challenge)|describe\s*(?:a|your|an)|elaborate|explain\s*(?:your|why|how)|how\s+(?:have|did|would|do)\s+you\s+(?:use|used|apply|build|built|design|architect|implement|handle|solve)|what\s*makes\s*you\s*(?:a\s*)?(?:good|great)\s*fit|what\s*(?:excites|attracts|motivates)\s*you|cover\s*letter|career\s*goals?|strengths?|weaknesses?|greatest\s*achievement|biggest\s*challenge|proud\s*of|summary\s*of\s*qualifications)\b/i;
+
+        if (!isTextArea && explicitBehavioralRegex.test(label)) {
+            return 'BEHAVIORAL_ESSAY';
+        }
+        if (!isTextArea && explicitFactualRegex.test(label)) {
+            return 'FACTUAL_PROFILE';
+        }
+        if (isTextArea && /\b(present\s*location|current\s*location|linkedin|github|twitter|other\s*social|social\s*network|salary|ctc|notice\s*period|cgpa|gpa|passport)\b/i.test(label) && !explicitBehavioralRegex.test(label)) {
+            return 'FACTUAL_PROFILE';
+        }
+        if (explicitBehavioralRegex.test(label)) {
+            return 'BEHAVIORAL_ESSAY';
+        }
+        if (isTextArea) {
+            return 'BEHAVIORAL_ESSAY';
+        }
+        if (explicitFactualIntents.has(intent) || fieldData.type === 'url' || fieldData.type === 'email' || fieldData.type === 'tel' || fieldData.type === 'number' || fieldData.type === 'date') {
+            return 'FACTUAL_PROFILE';
+        }
+        return 'UNKNOWN_FACTUAL';
+    }
+
+    /**
      * Detect whether a field/question expects a multi-word narrative or reasoned answer
-     * rather than a single-word profile attribute (like city, title, name, or Yes/No).
+     * rather than a factual profile attribute or unrecognized single-line field.
      */
     isOpenEndedNarrativeQuestion(cleanLabel, fieldData = {}) {
-        const label = (cleanLabel || '').trim();
         const maxLen = parseInt(fieldData?.maxLength || fieldData?.element?.maxLength || 0, 10);
-
-        // Short inputs, numeric inputs, and duration/salary/notice questions are NEVER open-ended essays
         if (
             fieldData.isNumeric ||
             fieldData.type === 'number' ||
@@ -547,30 +631,30 @@ class PersonalAgentBrain {
         ) {
             return false;
         }
-
-        // Screening & short numeric/duration/location/social questions are NEVER open-ended essays
-        if (/\b(if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|ever\s*worked\s*for|previously\s*(?:worked|employed)|essential\s*functions\s*of\s*the\s*position|authorized\s*to\s*work|eligib(?:le)?\s*to\s*work|require.*sponsorship|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing|working)|years?\s*(?:of\s*)?(?:work\s*)?experience|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)|notice\s*period|hourly\s*rate|cgpa|gpa|percentage|present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|\baddress\b|postal|zip|pin\s*code|social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label)) {
-            return false;
-        }
-        if (fieldData.type === 'textarea' || (fieldData.element && fieldData.element.tagName === 'TEXTAREA')) {
-            return true;
-        }
-        if (/\b(why|describe|explain|tell\s+(?:us|me)|elaborate|what\s+makes|what\s+excites|what\s+attracts|how\s+(?:did|do|would|have)|share\s+(?:an?|your)|experience\s+with|familiarity\s+with|project|challenge|achievement|cover\s*letter|additional\s+(?:info|information|comments|notes)|motivation|strength|weakness)\b/i.test(label)) {
-            return true;
-        }
-        if (label.includes('?') && label.split(/\s+/).length >= 5) {
-            return true;
-        }
-        return false;
+        return this.classifyQuestionKind(cleanLabel, fieldData) === 'BEHAVIORAL_ESSAY';
     }
 
     /**
-     * Extract a clean numeric experience duration (e.g. "2") from profile / resume
+     * Extract a clean numeric experience duration from verified profile / resume data (never fabricates a default)
      */
     extractExperienceNumber(label = '', options = {}) {
         const { allowDecimal = false, minVal = 0, maxVal = 99 } = options;
         const p = this.profile || {};
         const q = String(label || '').toLowerCase();
+
+        // Check if asking about a specific tool/language and verify it exists in candidate skills/resume
+        const toolMatch = q.match(/(?:coding|programming|developing|working|experience)\s*(?:in|with)\s+([a-z0-9+#.\-]{2,25})/i);
+        if (toolMatch && toolMatch[1] && !/^(?:years?|months?|this|the|a|an|role|field|industry|total|work|overall)$/i.test(toolMatch[1])) {
+            const tool = toolMatch[1].toLowerCase().trim();
+            const skillsStr = [
+                p.skills || '',
+                Array.isArray(this.resumeData?.skills) ? this.resumeData.skills.join(' ') : '',
+                this.resumeText || ''
+            ].join(' ').toLowerCase();
+            if (!skillsStr || !skillsStr.includes(tool)) {
+                return null;
+            }
+        }
 
         let num = NaN;
         const rawYoe = String(p.years_of_experience || p.yearsOfExperience || '');
@@ -579,7 +663,7 @@ class PersonalAgentBrain {
             num = parseFloat(yoeMatch[1]);
         }
 
-        // Fallback: compute from resumeData experience dates if profile lacks YOE
+        // Compute from resumeData experience dates ONLY if profile lacks explicit YOE
         if (isNaN(num) && Array.isArray(this.resumeData?.experience) && this.resumeData.experience.length > 0) {
             let minYear = new Date().getFullYear();
             let foundYear = false;
@@ -600,7 +684,7 @@ class PersonalAgentBrain {
         }
 
         if (isNaN(num) || num <= 0) {
-            num = 2; // Sensible non-zero candidate default
+            return null;
         }
 
         // Convert to months if the prompt explicitly asks in months
@@ -617,7 +701,8 @@ class PersonalAgentBrain {
     }
 
     /**
-     * Intelligently convert any rejected text or numeric-constrained field into a valid numeric or concise value
+     * Intelligently convert verified text or numeric-constrained fields into valid numeric or concise values
+     * without synthesizing unverified salary/YOE/GPA defaults.
      */
     deriveNumericOrShortFallback(label = '', currentValue = '', constraintOpts = {}) {
         const q = String(label || '').toLowerCase();
@@ -625,7 +710,6 @@ class PersonalAgentBrain {
         const p = this.profile || {};
         const maxLen = parseInt(constraintOpts.maxLength || constraintOpts.element?.maxLength || 0, 10);
 
-        // Parse numeric bounds from LinkedIn validation text e.g. "between 0 and 99" or "larger than 0.0"
         let minVal = 0;
         let maxVal = Infinity;
         const rangeMatch = err.match(/between\s+(\d+(?:\.\d+)?)\s+and\s+(\d+(?:\.\d+)?)/i);
@@ -645,7 +729,9 @@ class PersonalAgentBrain {
         );
 
         const fitLength = (str) => {
-            const s = String(str ?? '').trim();
+            if (str === null || str === undefined) return null;
+            const s = String(str).trim();
+            if (!s) return null;
             if (maxLen > 0 && s.length > maxLen) {
                 return s.slice(0, maxLen).trim();
             }
@@ -659,61 +745,53 @@ class PersonalAgentBrain {
                 minVal: Math.max(0, minVal),
                 maxVal: isFinite(maxVal) ? maxVal : 99
             });
-            return fitLength(expNum);
+            return expNum !== null ? fitLength(expNum) : null;
         }
 
         // 2. Salary / Expected CTC / Compensation / Remuneration / Hourly Rate
         if (/\b(salary|ctc|compensation|remuneration|pay|stipend|hourly|package|wage)\b/i.test(q)) {
-            // Check if explicitly asking in LPA / Lakhs (or small max range <= 100 or tiny maxLength <= 3)
             const isCurrentSalaryQ = /\bcurrent\s*(?:salary|ctc|compensation|pay|package)\b|\bpresent\s*(?:salary|ctc)\b/i.test(q);
             const profSalary = isCurrentSalaryQ
                 ? String(p.current_salary || p.currentCTC || currentValue || '')
                 : String(p.expected_salary || p.expectedSalary || currentValue || '');
             const digitsMatch = profSalary.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
-
-            // Check if hourly rate
-            if (/\bhourly|per\s*hour\b/i.test(q)) {
-                const hr = (digitsMatch && parseFloat(digitsMatch[1]) <= 500) ? digitsMatch[1] : '45';
-                return fitLength(hr);
+            if (!digitsMatch || parseFloat(digitsMatch[1]) <= 0) {
+                return null;
             }
 
-            // Check if explicitly asking in LPA / Lakhs (or small max range <= 100 or tiny maxLength <= 3)
+            // Hourly rate conversion (only if profile value is plausible or explicitly provided)
+            if (/\bhourly|per\s*hour\b/i.test(q) && parseFloat(digitsMatch[1]) <= 500) {
+                return fitLength(digitsMatch[1]);
+            }
+
+            // Explicitly asking in LPA / Lakhs (or small max range <= 200 or tiny maxLength <= 3)
             const isLpaOrLakhs = /\blpa\b|\blakhs?\b|\blacs?\b/i.test(q) || (isFinite(maxVal) && maxVal <= 200) || (maxLen > 0 && maxLen <= 3);
             if (isLpaOrLakhs) {
-                let lpaNum = digitsMatch ? parseFloat(digitsMatch[1]) : (isCurrentSalaryQ ? 4 : 6);
+                let lpaNum = parseFloat(digitsMatch[1]);
                 if (lpaNum >= 100000) lpaNum = Math.round(lpaNum / 100000);
-                else if (lpaNum >= 1000) lpaNum = Math.round(lpaNum / 100000) || (isCurrentSalaryQ ? 4 : 6);
+                else if (lpaNum >= 1000) lpaNum = Math.round(lpaNum / 100000);
+                if (lpaNum <= 0) return null;
                 if (lpaNum < minVal) lpaNum = minVal;
                 if (isFinite(maxVal) && lpaNum > maxVal) lpaNum = maxVal;
                 return fitLength(String(Math.round(lpaNum)));
             }
 
             // Full annual numeric salary
-            if (digitsMatch && parseFloat(digitsMatch[1]) > 0) {
-                let num = parseFloat(digitsMatch[1]);
-                if (/lpa|lakh|lac/i.test(profSalary) && num < 200) {
-                    num = num * 100000;
-                }
-                if (num < minVal) num = minVal;
-                if (isFinite(maxVal) && num > maxVal) num = maxVal;
-                const cleanNum = String(Math.round(num));
-                if (!maxLen || cleanNum.length <= maxLen) {
-                    return cleanNum;
-                }
+            let num = parseFloat(digitsMatch[1]);
+            if (/lpa|lakh|lac/i.test(profSalary) && num < 200) {
+                num = num * 100000;
             }
-
-            const isIndia = /india|\binr\b|rupee|₹/i.test(`${p.country || ''} ${q}`);
-            let defaultSalary = isIndia ? (isCurrentSalaryQ ? '400000' : '600000') : (isCurrentSalaryQ ? '65000' : '80000');
-            if (maxLen > 0 && defaultSalary.length > maxLen) {
-                defaultSalary = (isCurrentSalaryQ ? '40000' : '60000').slice(0, maxLen) || '6';
-            }
-            return fitLength(defaultSalary);
+            if (num < minVal) num = minVal;
+            if (isFinite(maxVal) && num > maxVal) num = maxVal;
+            const cleanNum = String(Math.round(num));
+            return (!maxLen || cleanNum.length <= maxLen) ? cleanNum : fitLength(cleanNum);
         }
 
-        // 3. Notice Period / Availability / Joining Days
+        // 3. Notice Period / Availability / Joining Days (only when notice_period or currentValue exists)
         if (/\b(notice|availability|joining\s*(?:time|days)|how\s*soon|start\s*in)\b/i.test(q)) {
-            const rawNotice = String(p.notice_period || currentValue || 'Immediately').toLowerCase();
-            let days = '0';
+            const rawNotice = String(p.notice_period || currentValue || '').trim().toLowerCase();
+            if (!rawNotice) return null;
+            let days = null;
             const monthMatch = rawNotice.match(/(\d+)\s*month/i);
             const weekMatch = rawNotice.match(/(\d+)\s*week/i);
             const dayMatch = rawNotice.match(/(\d+)\s*day/i);
@@ -724,7 +802,7 @@ class PersonalAgentBrain {
             else if (dayMatch) days = dayMatch[1];
             else if (bareNum) days = bareNum[1];
             else if (/immediate|now|none|zero/i.test(rawNotice)) days = '0';
-            else days = '15';
+            if (days === null) return null;
 
             if (requiresNumeric) {
                 let dNum = parseInt(days, 10);
@@ -732,28 +810,28 @@ class PersonalAgentBrain {
                 if (isFinite(maxVal) && dNum > maxVal) dNum = maxVal;
                 return fitLength(String(dNum));
             }
-            return maxLen > 0 && maxLen < 12 ? fitLength(days) : fitLength('Immediate');
+            return maxLen > 0 && maxLen < 12 ? fitLength(days) : fitLength(p.notice_period || currentValue);
         }
 
-        // 4. Academic Score (CGPA / GPA / Percentage)
+        // 4. Academic Score (CGPA / GPA / Percentage) - only from verified profile/value
         if (/\b(cgpa|gpa|grade\s*point)\b/i.test(q)) {
-            const rawGpa = String(p.cgpa || p.gpa || currentValue || '8.5');
+            const rawGpa = String(p.cgpa || p.gpa || currentValue || '');
             const m = rawGpa.match(/(\d+(?:\.\d+)?)/);
-            return fitLength(m ? m[1] : '8.5');
+            return m ? fitLength(m[1]) : null;
         }
         if (/\b(percentage|percent|marks)\b/i.test(q)) {
-            const rawPct = String(p.percentage || currentValue || '85');
+            const rawPct = String(p.percentage || currentValue || '');
             const m = rawPct.match(/(\d+(?:\.\d+)?)/);
-            return fitLength(m ? m[1] : '85');
+            return m ? fitLength(m[1]) : null;
         }
 
         // 5. Graduation / Passing Year
         if (/\b(graduation\s*year|grad\s*year|passing\s*year|completion\s*year|year\s*of\s*(?:passing|completion))\b/i.test(q)) {
-            const yr = String(p.graduation_year || '2025').match(/\b((?:19|20)\d{2})\b/)?.[1] || '2025';
-            return fitLength(yr);
+            const yr = String(p.graduation_year || currentValue || '').match(/\b((?:19|20)\d{2})\b/)?.[1];
+            return yr ? fitLength(yr) : null;
         }
 
-        // 6. Generic numeric extraction or fallback when text failed numeric validation
+        // 6. Generic numeric extraction ONLY when digits already exist in currentValue
         if (requiresNumeric) {
             const existingNum = String(currentValue || '').replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
             if (existingNum) {
@@ -762,8 +840,7 @@ class PersonalAgentBrain {
                 if (isFinite(maxVal) && valNum > maxVal) valNum = maxVal;
                 return fitLength(allowDecimal ? String(valNum) : String(Math.round(valNum)));
             }
-            const fallbackNum = minVal > 0 ? minVal : (isFinite(maxVal) && maxVal < 2 ? maxVal : 2);
-            return fitLength(String(fallbackNum));
+            return null;
         }
 
         // 7. Length constraint truncation without numeric requirement
@@ -773,7 +850,7 @@ class PersonalAgentBrain {
             return (lastSpace > maxLen * 0.5 ? sliced.slice(0, lastSpace) : sliced).trim();
         }
 
-        return currentValue;
+        return currentValue || null;
     }
 
     /**
@@ -923,7 +1000,7 @@ Exact replacement value:`;
             }
         }
 
-        // 2. Deterministic Bidirectional Fallback
+        // 2. Deterministic Bidirectional Fallback (strictly evidence-backed; returns null when evidence is absent)
         if (targetType === 'int') {
             const intVal = this.deriveNumericOrShortFallback(label, currentStr, {
                 ...errorInfo,
@@ -931,12 +1008,18 @@ Exact replacement value:`;
                 isNumeric: true,
                 maxLength: maxLen
             });
+            if (intVal === null || intVal === undefined || String(intVal).trim() === '') {
+                return { value: null, source: 'missing_evidence', askUserRequired: true, targetType: 'int' };
+            }
             return { value: intVal, source: 'deterministic_int_fallback', targetType: 'int' };
         } else {
             const textVal = this.deriveTextFallback(label, currentStr, {
                 ...errorInfo,
                 maxLength: maxLen
             });
+            if (textVal === null || textVal === undefined || String(textVal).trim() === '') {
+                return { value: null, source: 'missing_evidence', askUserRequired: true, targetType: 'text' };
+            }
             return { value: textVal, source: 'deterministic_text_fallback', targetType: 'text' };
         }
     }
@@ -1025,15 +1108,43 @@ Exact replacement value:`;
     }
 
     /**
-     * Validate that a cached/memory answer is appropriate for the target field
+     * Validate that a resolved or cached answer strictly satisfies constraints for its field intent and kind.
+     * Supports both:
+     *   - isValidAnswerForField(intent, questionKind, value, usedValues = new Set())
+     *   - isValidAnswerForField(ans, cleanLabel, fieldData = {}, usedValues = new Set())
      */
-    isValidAnswerForField(ans, cleanLabel, fieldData = {}) {
+    isValidAnswerForField(intentOrAns, questionKindOrLabel, fieldDataOrValue = {}, usedValues = new Set()) {
+        const QUESTION_KINDS = new Set(['FACTUAL_PROFILE', 'BEHAVIORAL_ESSAY', 'UNKNOWN_FACTUAL']);
+        let intent = '';
+        let questionKind = '';
+        let cleanLabel = '';
+        let fieldData = {};
+        let ans = null;
+        let usedSet = usedValues instanceof Set ? usedValues : new Set();
+
+        if (QUESTION_KINDS.has(questionKindOrLabel)) {
+            intent = String(intentOrAns || '').toLowerCase().trim();
+            questionKind = questionKindOrLabel;
+            ans = fieldDataOrValue;
+            cleanLabel = intent;
+        } else {
+            ans = intentOrAns;
+            cleanLabel = String(questionKindOrLabel || '');
+            fieldData = (fieldDataOrValue && typeof fieldDataOrValue === 'object') ? fieldDataOrValue : {};
+            intent = String(fieldData.semanticIntent?.intent || fieldData.intent || '').toLowerCase().trim();
+            questionKind = fieldData.questionKind || this.classifyQuestionKind(cleanLabel, fieldData);
+            if (fieldData.usedValues instanceof Set && usedSet.size === 0) {
+                usedSet = fieldData.usedValues;
+            }
+        }
+
         if (ans === null || ans === undefined) return false;
         const str = String(ans).trim();
-        if (!str) return false;
+        if (!str || /^unknown$/i.test(str)) return false;
 
-        const label = String(cleanLabel || '').toLowerCase();
+        const label = cleanLabel.toLowerCase();
         const p = this.profile || {};
+        const normUsed = new Set(Array.from(usedSet).map(v => String(v || '').trim().toLowerCase().replace(/\/+$/, '')));
 
         // 1. Never allow a person's name to fill a college/company/academic/numeric/contact field
         const isNonPersonField = /\b(university|college|school|institution|alma\s*mater|company|employer|organization|org|project|manager|referrer|reference|branch|speciali[sz]ation|degree|cgpa|gpa|percentage|marks|year|graduation|completion|passing|stipend|salary|ctc|compensation|city|state|country|email|phone|mobile|url|link|github|linkedin|portfolio)\b/i.test(label);
@@ -1053,8 +1164,8 @@ Exact replacement value:`;
         }
 
         // 3. Reject non-numeric text (or long prose essays) in numeric / salary / year / CGPA / stipend fields
-        const isSalaryField = /\b(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)\b/i.test(label);
-        const isNumericField = /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|completion\s*year|stipend|hourly\s*(?:rate|compensation))\b/i.test(label) || isSalaryField || fieldData.type === 'number';
+        const isSalaryField = ['expected_salary', 'current_salary'].includes(intent) || /\b(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)\b/i.test(label);
+        const isNumericField = ['gpa', 'graduation_year', 'years_of_experience', 'relevant_experience'].includes(intent) || /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|completion\s*year|stipend|hourly\s*(?:rate|compensation))\b/i.test(label) || isSalaryField || fieldData.type === 'number';
         if (isNumericField && !/\d/.test(str)) {
             return false;
         }
@@ -1063,25 +1174,50 @@ Exact replacement value:`;
         }
 
         // 4. Reject gender strings (e.g. "Male"/"Female") inside non-gender fields (such as Other social network, Location, etc.)
-        const isGenderQ = /\b(gender|sex)\b/i.test(label);
+        const isGenderQ = intent === 'gender' || /\b(gender|sex)\b/i.test(label);
         if (!isGenderQ && /^(male|female|non-binary|man|woman|decline to self-identify|prefer not to say)$/i.test(str)) {
             return false;
         }
 
-        // 5. Reject essay/prose strings inside Location, Address, Social Network, or URL fields
-        const isShortStructuredField = /\b(present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|address|social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label);
-        if (isShortStructuredField && (str.length > 85 || str.split(/\s+/).length > 10 || /with a proven track record|i bring rigorous|i am excited to apply|specializing in/i.test(str))) {
-            return false;
+        // 5. Location / Present Location strict guard: reject > 60 chars or sentence-ending punctuation
+        const isLocationField = ['present_location', 'current_location', 'location', 'city', 'state', 'country', 'address', 'preferred_location'].includes(intent) ||
+            /\b(present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|address)\b/i.test(label);
+        if (isLocationField) {
+            if (str.length > 60 || /[.!?]\s/.test(str) || /with a proven track record|i bring rigorous|i am excited to apply|specializing in/i.test(str)) {
+                return false;
+            }
         }
 
-        // 6. Require URL / link / social handle shape on Social / URL fields (reject random words)
-        const isSocialOrUrlField = /\b(social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label) || fieldData.type === 'url';
-        if (isSocialOrUrlField && !/(https?:\/\/|www\.|github\.com|linkedin\.com|x\.com|twitter\.com|\.[a-z]{2,}\/|^@[a-z0-9_.-]+$)/i.test(str)) {
-            return false;
+        // 6. Social / URL field strict guard: require valid URL or @handle and reject already-used URLs on the page
+        const isSocialOrUrlField = ['social_other', 'social_network', 'linkedin', 'github', 'twitter', 'portfolio'].includes(intent) ||
+            /\b(social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label) ||
+            fieldData.type === 'url';
+        if (isSocialOrUrlField) {
+            if (!/^(https?:\/\/|www\.|@)/i.test(str)) {
+                return false;
+            }
+            if (str.length > 150 || /\s/.test(str)) {
+                return false;
+            }
+            const normUrl = str.toLowerCase().replace(/\/+$/, '');
+            if (normUsed.has(normUrl)) {
+                return false;
+            }
         }
 
-        if (this.isOpenEndedNarrativeQuestion(cleanLabel, fieldData)) {
-            // A narrative question must never be answered with a 1-2 word stub (e.g. "India", "4", "Yes")
+        // 7. Block multi-sentence narrative essays on FACTUAL_PROFILE and UNKNOWN_FACTUAL fields
+        if (questionKind === 'FACTUAL_PROFILE' || questionKind === 'UNKNOWN_FACTUAL') {
+            if (/[.!?]\s+\S/.test(str) || /with a proven track record|i bring rigorous|i am excited to apply|specializing in|in my previous role|delivered measurable/i.test(str)) {
+                return false;
+            }
+            const isSkillsField = intent === 'skills' || /\b(skills?|technologies|tech\s*stack)\b/i.test(label);
+            if (!isSkillsField && str.split(/\s+/).length > 18) {
+                return false;
+            }
+        }
+
+        // 8. Behavioral essay minimum length guard (never answer an essay with a 1-2 word stub)
+        if (questionKind === 'BEHAVIORAL_ESSAY') {
             if (str.split(/\s+/).length < 3 || str.length < 15) {
                 return false;
             }
@@ -1090,96 +1226,356 @@ Exact replacement value:`;
     }
 
     /**
-     * Resolve the best answer for any detected form field
-     * Multi-tier resolution:
-     * 0. Persistent Q&A cache
-     * 1. Deterministic profile match from database
-     * 1.5. Enterprise User Context Graph
-     * 2. Intelligent option/dropdown matcher
-     * 3. AI Memory lookup from previous applications
-     * 4. Semantic Synonym Map
-     * 5. Candidate Question Reasoning Engine (Cloudflare AI / LLM / Dynamic RAG / Interactive)
+     * Purge an invalid or stale cached/memory answer for a question key so polluted history is cleaned automatically.
+     */
+    purgeInvalidCachedAnswer(rawQuestion, cleanQuestion = '') {
+        const keys = [cleanQuestion, rawQuestion].map(k => String(k || '').toLowerCase().trim()).filter(Boolean);
+        for (const k of keys) {
+            this.answerCache.delete(k);
+        }
+        if (Array.isArray(this.aiMemory) && this.aiMemory.length > 0) {
+            const beforeLen = this.aiMemory.length;
+            this.aiMemory = this.aiMemory.filter(item => {
+                if (!item) return false;
+                const iq = this.cleanQuestionLabel(item.question || '').toLowerCase().trim();
+                const rq = String(item.question || '').toLowerCase().trim();
+                return !keys.includes(iq) && !keys.includes(rq);
+            });
+            if (this.aiMemory.length !== beforeLen && typeof chrome !== 'undefined' && chrome.storage?.local) {
+                try {
+                    chrome.storage.local.get(['qa_cache'], (res) => {
+                        const qaCache = Object.assign({}, res?.qa_cache || {});
+                        keys.forEach(k => { delete qaCache[k]; });
+                        chrome.storage.local.set({ ai_memory: this.aiMemory, qa_cache: qaCache });
+                    });
+                } catch (e) {}
+            }
+        }
+    }
+
+    /**
+     * Resolve secondary social profile URLs from an ordered candidate priority list,
+     * skipping any URL already used elsewhere on the current page.
+     */
+    resolveSocialOther(usedValues = new Set()) {
+        const p = this.profile || {};
+        const candidates = [
+            p.linkedin,
+            p.github,
+            p.twitter,
+            p.portfolio,
+            p.website
+        ];
+
+        // Extract additional URLs from resumeData and resumeText
+        if (this.resumeData && typeof this.resumeData === 'object') {
+            ['linkedin', 'github', 'twitter', 'portfolio', 'website'].forEach(k => {
+                if (this.resumeData[k]) candidates.push(this.resumeData[k]);
+            });
+            if (Array.isArray(this.resumeData.links)) {
+                candidates.push(...this.resumeData.links);
+            }
+        }
+        if (this.resumeText) {
+            const urlMatches = this.resumeText.match(/(?:https?:\/\/|www\.)[^\s,;<>)"']+/gi) || [];
+            candidates.push(...urlMatches);
+            const domainMatches = this.resumeText.match(/\b(?:linkedin\.com\/in\/|github\.com\/|twitter\.com\/|x\.com\/)[a-zA-Z0-9_\-\/]+/gi) || [];
+            candidates.push(...domainMatches);
+        }
+
+        const normUsed = new Set(
+            Array.from(usedValues || []).map(v => String(v || '').trim().toLowerCase().replace(/\/+$/, ''))
+        );
+
+        const seen = new Set();
+        for (const raw of candidates) {
+            if (!raw || typeof raw !== 'string') continue;
+            let url = raw.trim().replace(/[),.;]+$/, '');
+            if (!url) continue;
+            if (!/^(https?:\/\/|www\.|@)/i.test(url)) {
+                if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(url)) {
+                    url = `https://${url}`;
+                } else {
+                    continue;
+                }
+            }
+            const norm = url.toLowerCase().replace(/\/+$/, '');
+            if (seen.has(norm) || normUsed.has(norm)) continue;
+            seen.add(norm);
+            return url;
+        }
+        return null;
+    }
+
+    /**
+     * Strict resume-only factual extraction for skills, tool proficiency, or education facts.
+     * Returns null when explicit evidence is missing (never guesses 'Yes').
+     */
+    extractStrictResumeFact(cleanLabel, fieldData = {}) {
+        const q = String(cleanLabel || '').trim();
+        if (!q) return null;
+        const p = this.profile || {};
+
+        // 1. Tool / technology binary verification (never triggers on open-ended "How/Why/Describe" questions)
+        const toolQMatch = !/^\s*(?:how|why|describe|explain|tell)\b/i.test(q) &&
+            q.match(/(?:have\s+you\s+(?:ever\s+)?used|experience\s+(?:with|in|using)|familiar(?:ity)?\s+with|worked\s+with|proficient\s+(?:in|with)|do\s+you\s+know|have\s+you\s+worked\s+on)\s+([a-z0-9+#.\-/\s]{2,35}?)(?:\?|$|,|\bor\b|\band\b)/i);
+        if (toolQMatch && toolQMatch[1]) {
+            const targetTool = toolQMatch[1].trim().toLowerCase();
+            if (targetTool.length >= 2) {
+                const corpus = [
+                    p.skills || '',
+                    Array.isArray(this.resumeData?.skills) ? this.resumeData.skills.join(' ') : '',
+                    this.resumeText || '',
+                    ...(Array.isArray(this.resumeData?.experience)
+                        ? this.resumeData.experience.map(e => `${e?.title || ''} ${(e?.bullets || []).join(' ')}`)
+                        : [])
+                ].join(' ').toLowerCase();
+
+                const escaped = targetTool.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const boundaryRe = new RegExp(`(?:^|[\\s/:(),\\-])${escaped}(?=$|[\\s/:(),\\-.?*])`, 'i');
+                if (boundaryRe.test(corpus)) {
+                    if (Array.isArray(fieldData.options) && fieldData.options.length > 0) {
+                        const yesOpt = fieldData.options.find(o => /^(yes|true|y)$/i.test(String(typeof o === 'string' ? o : (o.label || o.value || '')).trim()));
+                        if (yesOpt) return typeof yesOpt === 'string' ? yesOpt : (yesOpt.value || yesOpt.label);
+                    }
+                    return 'Yes';
+                }
+                return null;
+            }
+        }
+
+        // 2. Education / Resume facts
+        if (/\b(cgpa|gpa)\b/i.test(q) && this.resumeData?.education?.[0]?.gpa) {
+            return String(this.resumeData.education[0].gpa);
+        }
+        if (/graduation\s*year|grad\s*year|passing\s*year/i.test(q) && this.resumeData?.education?.[0]?.year) {
+            return String(this.resumeData.education[0].year);
+        }
+        return null;
+    }
+
+    /**
+     * Strict evidence-only LLM lookup (returns null whenever LLM outputs UNKNOWN or unverified text)
+     */
+    async queryStrictEvidenceLLM(questionText, fieldData = {}, context = {}, questionKind = 'FACTUAL_PROFILE') {
+        if (!this.llmClient) return null;
+        const hasConfig = Boolean(
+            this.llmClient.cfWorkerUrl ||
+            (this.llmClient.cfAccountId && this.llmClient.cfApiToken) ||
+            this.llmClient.provider === 'cloudflare' ||
+            this.llmClient.geminiApiKey ||
+            this.llmClient.groqApiKey ||
+            this.llmClient.provider === 'window_ai'
+        );
+        if (!hasConfig) return null;
+
+        try {
+            const p = this.profile || {};
+            let optionsPrompt = '';
+            if (fieldData.options && fieldData.options.length > 0) {
+                const opts = fieldData.options.map(o => typeof o === 'string' ? o : (o.label || o.value)).filter(Boolean);
+                optionsPrompt = `\nOptions to choose from (Return EXACTLY one option ONLY if backed by facts, otherwise UNKNOWN):\n${JSON.stringify(opts)}`;
+            }
+
+            const skillsArr = Array.isArray(this.resumeData?.skills)
+                ? this.resumeData.skills
+                : (p.skills ? String(p.skills).split(/[,;]+/).map(s => s.trim()).filter(Boolean) : []);
+
+            const systemPrompt = `You are a strict, evidence-only candidate form assistant.
+Rules:
+1. Answer ONLY if the exact factual answer is explicitly present in the Candidate Profile or Resume below.
+2. If the answer is NOT explicitly stated in the profile or resume, reply with the exact single word: UNKNOWN
+3. Do NOT guess, estimate, assume, invent numbers, invent IDs/licenses, or write essays for single-line factual fields.
+4. For Yes/No questions, answer Yes or No ONLY if directly supported by the profile or resume; otherwise reply UNKNOWN.
+5. Output ONLY the final direct answer string (or UNKNOWN) with no quotes or markdown.`;
+
+            const prompt = `Question Kind: ${questionKind}
+Application Question: "${questionText}"${optionsPrompt}
+
+Candidate Profile & Resume Evidence:
+- Full Name: ${p.full_name || ''}
+- Email: ${p.email || ''}
+- Phone: ${p.phone || ''}
+- City / Location: ${p.city || ''}
+- Country: ${p.country || ''}
+- LinkedIn: ${p.linkedin || ''}
+- GitHub: ${p.github || ''}
+- Twitter: ${p.twitter || ''}
+- Portfolio: ${p.portfolio || ''}
+- Current Title: ${p.current_title || ''}
+- Years of Experience: ${p.years_of_experience || ''}
+- Expected Salary: ${p.expected_salary || ''}
+- Current Salary: ${p.current_salary || ''}
+- Notice Period: ${p.notice_period || ''}
+- Skills: ${skillsArr.slice(0, 15).join(', ')}
+- Education: ${p.degree || ''} ${p.branch || ''} ${p.university || ''} (${p.graduation_year || ''})
+- Resume Text: ${this.resumeText ? this.resumeText.slice(0, 1200) : ''}`;
+
+            const res = await this.llmClient.complete(systemPrompt, prompt);
+            const cleaned = String(res || '').trim().replace(/^["']|["']$/g, '').trim();
+            if (!cleaned || /\bUNKNOWN\b/i.test(cleaned)) {
+                return null;
+            }
+            return cleaned;
+        } catch (err) {
+            console.warn('[PersonalAgentBrain] Strict evidence LLM error:', err);
+            return null;
+        }
+    }
+
+    /**
+     * Resolve the best answer for any detected form field using Strict Evidence-Only Waterfall:
+     * For FACTUAL_PROFILE and UNKNOWN_FACTUAL:
+     *   1. Verified profile fields
+     *   2. Verified past qa_cache / ai_memory / customFields / non-placeholder context graph (validated & purged on fail)
+     *   3. Strict resume fact extraction (resumeData.skills / resumeData.experience)
+     *   4. Strict Cloudflare AI Worker instructed to return UNKNOWN if absent
+     *   -> Otherwise returns { value: null, source: 'missing_evidence', askUserRequired: true }
      */
     async resolveAnswer(fieldData, context = {}) {
         if (!this.isInitialized) await this.init();
 
         const rawLabel = fieldData.label || fieldData.name || '';
         const cleanLabel = this.cleanQuestionLabel(rawLabel);
-        const intent = fieldData.semanticIntent?.intent || 'unknown';
-        const cacheKey = (cleanLabel || rawLabel).toLowerCase().trim();
+        const displayLabel = cleanLabel || rawLabel;
+        const intent = fieldData.semanticIntent?.intent || fieldData.intent || 'unknown';
+        const questionKind = this.classifyQuestionKind(displayLabel, fieldData);
+        const cacheKey = displayLabel.toLowerCase().trim();
+        const usedValues = (context && context.usedValues instanceof Set)
+            ? context.usedValues
+            : (fieldData && fieldData.usedValues instanceof Set ? fieldData.usedValues : new Set());
 
-        // 0. Level 0: Instant Local Answer Cache (<5ms response time, zero network calls)
+        const validateResolved = (candidateVal) => {
+            if (candidateVal === null || candidateVal === undefined || String(candidateVal).trim() === '') return null;
+            const constrained = this.applyFieldConstraints(candidateVal, displayLabel, fieldData);
+            if (constrained === null || constrained === undefined || String(constrained).trim() === '') return null;
+            if (!this.isValidAnswerForField(constrained, displayLabel, { ...fieldData, questionKind, usedValues })) return null;
+            return constrained;
+        };
+
+        // --- BEHAVIORAL ESSAY PATH ---
+        if (questionKind === 'BEHAVIORAL_ESSAY') {
+            // Check verified pre-written profile essays / confirmed cache/memory first
+            const detEssay = this.getDeterministicValue(rawLabel, intent, { ...fieldData, context, usedValues });
+            const validDetEssay = validateResolved(detEssay);
+            if (validDetEssay) {
+                return { value: validDetEssay, source: 'deterministic_profile', confidence: 0.95, questionKind };
+            }
+
+            if (cacheKey && this.answerCache.has(cacheKey)) {
+                const cached = this.answerCache.get(cacheKey);
+                const validCached = validateResolved(cached);
+                if (validCached) {
+                    return { value: validCached, source: 'local_qa_cache', confidence: 0.90, questionKind };
+                }
+                this.purgeInvalidCachedAnswer(rawLabel, displayLabel);
+            }
+
+            const memEssay = this.findInMemory(displayLabel);
+            if (memEssay) {
+                const validMem = validateResolved(memEssay);
+                if (validMem) {
+                    return { value: validMem, source: 'ai_memory', confidence: 0.85, questionKind };
+                }
+                this.purgeInvalidCachedAnswer(rawLabel, displayLabel);
+            }
+
+            if (context && context.strictInstantOnly) {
+                return { value: null, source: 'missing_evidence', askUserRequired: true, questionKind };
+            }
+
+            const candidateAnswer = await this.generateCandidateAnswer(fieldData, displayLabel, { ...context, usedValues });
+            if (candidateAnswer && candidateAnswer.value) {
+                const validGen = validateResolved(candidateAnswer.value);
+                if (validGen) {
+                    if (cacheKey) this.answerCache.set(cacheKey, validGen);
+                    return { ...candidateAnswer, value: validGen, confidence: candidateAnswer.confidence || 0.85, questionKind };
+                }
+            }
+            return { value: null, source: 'missing_evidence', askUserRequired: true, questionKind };
+        }
+
+        // --- STRICT FACTUAL_PROFILE & UNKNOWN_FACTUAL WATERFALL (never calls SmartAnswerEngine.open) ---
+        // Step 1: Verified profile fields & explicit option matches
+        const deterministicVal = this.getDeterministicValue(rawLabel, intent, { ...fieldData, context, usedValues });
+        const validDet = validateResolved(deterministicVal);
+        if (validDet !== null) {
+            if (cacheKey) this.answerCache.set(cacheKey, validDet);
+            return { value: validDet, source: 'deterministic_profile', confidence: 0.95, questionKind };
+        }
+
+        if (questionKind === 'FACTUAL_PROFILE') {
+            const semanticMapMatch = this.matchSemanticSynonym(displayLabel, fieldData, usedValues);
+            const validSem = validateResolved(semanticMapMatch);
+            if (validSem !== null) {
+                if (cacheKey) this.answerCache.set(cacheKey, validSem);
+                return { value: validSem, source: 'local_semantic_map', confidence: 0.85, questionKind };
+            }
+        }
+
+        if (fieldData.options && fieldData.options.length > 0) {
+            const matchedOption = await this.matchOption(fieldData, { ...context, usedValues });
+            const validOpt = validateResolved(matchedOption);
+            if (validOpt !== null) {
+                return { value: validOpt, source: 'option_matcher', confidence: 0.85, questionKind };
+            }
+        }
+
+        // Step 2: Verified past qa_cache / ai_memory / user_context_graph (MUST pass isValidAnswerForField on read, else purge)
         if (cacheKey && this.answerCache.has(cacheKey)) {
             const cached = this.answerCache.get(cacheKey);
-            if (this.isValidAnswerForField(cached, cleanLabel || rawLabel, fieldData)) {
-                const constrained = this.applyFieldConstraints(cached, cleanLabel || rawLabel, fieldData);
-                return { value: constrained, source: 'local_qa_cache' };
-            } else {
-                this.answerCache.delete(cacheKey);
+            const validCached = validateResolved(cached);
+            if (validCached !== null) {
+                return { value: validCached, source: 'local_qa_cache', confidence: 0.90, questionKind };
             }
+            this.purgeInvalidCachedAnswer(rawLabel, displayLabel);
         }
 
-        // 1. Level 1: Deterministic Exact Match (from unified database/profile)
-        const deterministicVal = this.getDeterministicValue(rawLabel, intent, fieldData);
-        if (deterministicVal !== null && deterministicVal !== undefined && String(deterministicVal).trim() !== '') {
-            const constrained = this.applyFieldConstraints(deterministicVal, cleanLabel || rawLabel, fieldData);
-            if (this.isValidAnswerForField(constrained, cleanLabel || rawLabel, fieldData)) {
-                if (cacheKey) this.answerCache.set(cacheKey, constrained);
-                return { value: constrained, source: 'deterministic_profile' };
+        const memoryAnswer = this.findInMemory(displayLabel);
+        if (memoryAnswer) {
+            const validMem = validateResolved(memoryAnswer);
+            if (validMem !== null) {
+                if (cacheKey) this.answerCache.set(cacheKey, validMem);
+                return { value: validMem, source: 'ai_memory', confidence: 0.85, questionKind };
             }
+            this.purgeInvalidCachedAnswer(rawLabel, displayLabel);
         }
 
-        // 1.5. Level 1.5: Query Enterprise User Context Graph (tracks semantic nodes & past form answers)
         if (this.contextGraphEngine) {
-            const graphMatch = this.contextGraphEngine.findBestAnswer(cleanLabel || rawLabel, intent);
-            if (graphMatch && this.isValidAnswerForField(graphMatch.answer, cleanLabel || rawLabel, fieldData)) {
-                const constrained = this.applyFieldConstraints(graphMatch.answer, cleanLabel || rawLabel, fieldData);
-                if (cacheKey) this.answerCache.set(cacheKey, constrained);
-                return { value: constrained, source: 'user_context_graph' };
+            const graphMatch = this.contextGraphEngine.findBestAnswer(displayLabel, intent);
+            if (graphMatch && !graphMatch.isPlaceholderSeed && (graphMatch.confidence ?? 0) >= 0.75) {
+                const validGraph = validateResolved(graphMatch.answer);
+                if (validGraph !== null) {
+                    if (cacheKey) this.answerCache.set(cacheKey, validGraph);
+                    return { value: validGraph, source: 'user_context_graph', confidence: graphMatch.confidence, questionKind };
+                }
             }
         }
 
-        // 2. Level 2: Options / Select / Radio Matcher
-        if (fieldData.options && fieldData.options.length > 0) {
-            const matchedOption = await this.matchOption(fieldData, context);
-            if (matchedOption) {
-                return { value: matchedOption, source: 'option_matcher' };
+        // Step 3: Strict resume fact extraction (resumeData.skills / resumeData.experience)
+        const resumeFact = this.extractStrictResumeFact(displayLabel, fieldData);
+        const validResumeFact = validateResolved(resumeFact);
+        if (validResumeFact !== null) {
+            if (cacheKey) this.answerCache.set(cacheKey, validResumeFact);
+            return { value: validResumeFact, source: 'resume_fact', confidence: 0.85, questionKind };
+        }
+
+        // Step 4: Strict Cloudflare AI Worker / LLM instructed to return UNKNOWN if absent (skipped in fast local Instant mode)
+        if (!(context && context.strictInstantOnly)) {
+            const llmEvidence = await this.queryStrictEvidenceLLM(displayLabel, fieldData, context, questionKind);
+            const validLLM = validateResolved(llmEvidence);
+            if (validLLM !== null) {
+                return { value: validLLM, source: 'llm_evidence_only', confidence: 0.80, questionKind };
             }
         }
 
-        // 3. Level 3: Check AI Memory / Previously Answered Questions from DB (protected against boilerplate & 1-word stubs)
-        const memoryAnswer = this.findInMemory(cleanLabel || rawLabel);
-        if (memoryAnswer && this.isValidAnswerForField(memoryAnswer, cleanLabel || rawLabel, fieldData)) {
-            const constrained = this.applyFieldConstraints(memoryAnswer, cleanLabel || rawLabel, fieldData);
-            if (cacheKey) this.answerCache.set(cacheKey, constrained);
-            return { value: constrained, source: 'ai_memory' };
-        }
-
-        // 4. Level 4: Semantic Synonym Map (Zero-API local lookup for short profile fields ONLY)
-        const semanticMapMatch = this.matchSemanticSynonym(cleanLabel || rawLabel, fieldData);
-        if (semanticMapMatch && this.isValidAnswerForField(semanticMapMatch, cleanLabel || rawLabel, fieldData)) {
-            const constrained = this.applyFieldConstraints(semanticMapMatch, cleanLabel || rawLabel, fieldData);
-            if (cacheKey) this.answerCache.set(cacheKey, constrained);
-            return { value: constrained, source: 'local_semantic_map' };
-        }
-
-        // 5. Level 5: Candidate Question Reasoning Engine ("Most Deserving Candidate")
-        // If not found in static profile, synthesize a bespoke answer using AI (Cloudflare / LLM / Chrome Built-in AI),
-        // dynamic resume-grounded synthesis (SmartAnswerEngine), or interactive user guidance.
-        const candidateAnswer = await this.generateCandidateAnswer(fieldData, cleanLabel || rawLabel, context);
-        if (candidateAnswer && candidateAnswer.value) {
-            const constrained = this.applyFieldConstraints(candidateAnswer.value, cleanLabel || rawLabel, fieldData);
-            if (cacheKey) this.answerCache.set(cacheKey, constrained);
-            return { ...candidateAnswer, value: constrained };
-        }
-
-        return { value: null, source: 'unresolved' };
+        return { value: null, source: 'missing_evidence', askUserRequired: true, questionKind };
     }
 
     /**
-     * Fast semantic synonym matcher for standard profile keys (NEVER hijacks open-ended questions)
+     * Fast semantic synonym matcher for standard profile keys (NEVER hijacks open-ended or social_other dedup)
      */
-    matchSemanticSynonym(cleanLabel, fieldData = {}) {
+    matchSemanticSynonym(cleanLabel, fieldData = {}, usedValues = new Set()) {
         if (!cleanLabel) return null;
         if (this.isOpenEndedNarrativeQuestion(cleanLabel, fieldData)) {
             return null;
@@ -1191,6 +1587,9 @@ Exact replacement value:`;
 
         const p = this.profile;
         const lowerQ = cleanLabel.toLowerCase();
+        if (/other\s*social|social\s*network|social\s*media|social\s*profile|social\s*link/i.test(lowerQ)) {
+            return this.resolveSocialOther(usedValues);
+        }
         const isNonPersonNameQ = /\b(college|university|school|institution|company|employer|organization|org|project|manager|referrer|reference|user|file|first|last|middle|nick|preferred)\b/i.test(lowerQ);
 
         const semanticMap = [
@@ -1210,7 +1609,6 @@ Exact replacement value:`;
             { keys: ['degree'], synonyms: ['highest degree', 'degree', 'highest education'] },
             { keys: ['resume_url'], synonyms: ['resume link', 'cv link', 'curriculum vitae link'] },
             { keys: ['linkedin'], synonyms: ['linkedin'] },
-            { keys: ['github', 'twitter', 'portfolio', 'linkedin'], synonyms: ['other social network', 'social network', 'social media', 'social profile', 'other social', 'other profile', 'social link'] },
             { keys: ['github'], synonyms: ['github', 'github url'] },
             { keys: ['twitter'], synonyms: ['twitter', 'x profile', 'x (fka twitter)', 'twitter profile'] },
             { keys: ['portfolio'], synonyms: ['portfolio', 'personal website', 'website url'] },
@@ -1233,13 +1631,9 @@ Exact replacement value:`;
     }
 
     /**
-     * Candidate Question Reasoning Engine ("Most Deserving Candidate")
-     * Dynamically synthesizes high-caliber, articulate candidate responses using:
-     * 1. Multi-choice Option Matcher
-     * 2. LLM Reasoning with Elite Candidate Persona (Gemini / Groq / Chrome Built-in AI)
-     * 3. Dynamic Resume-Grounded Synthesizer (Zero-API / Offline RAG)
-     * 4. Interactive User Fallback (with pre-selected recommended choice)
-     * AND automatically pushes and saves the answer to memory, context graph, and local storage!
+     * Candidate Question Reasoning Engine
+     * Restricts creative essay generation strictly to BEHAVIORAL_ESSAY fields.
+     * Factual/unknown single-line fields run strict evidence-only lookup and never invoke SmartAnswerEngine.open.
      */
     async generateCandidateAnswer(fieldData, cleanLabel, context = {}) {
         const p = this.profile;
@@ -1247,16 +1641,46 @@ Exact replacement value:`;
         const questionText = cleanLabel || rawLabel;
         if (!questionText || questionText.trim().length === 0) return null;
 
+        const intent = fieldData.semanticIntent?.intent || fieldData.intent || 'unknown';
+        const questionKind = this.classifyQuestionKind(questionText, fieldData);
+        const usedValues = (context && context.usedValues instanceof Set)
+            ? context.usedValues
+            : (fieldData && fieldData.usedValues instanceof Set ? fieldData.usedValues : new Set());
+
+        // Enforce strict evidence-only path for FACTUAL_PROFILE and UNKNOWN_FACTUAL
+        if (questionKind !== 'BEHAVIORAL_ESSAY') {
+            const detVal = this.getDeterministicValue(rawLabel, intent, { ...fieldData, context, usedValues });
+            if (detVal !== null && detVal !== undefined && String(detVal).trim() !== '' && this.isValidAnswerForField(intent, questionKind, detVal, usedValues)) {
+                return { value: detVal, source: 'deterministic_profile', confidence: 0.95, questionKind };
+            }
+            if (fieldData.options && fieldData.options.length > 0) {
+                const matchedOpt = await this.matchOption(fieldData, { ...context, usedValues });
+                if (matchedOpt && this.isValidAnswerForField(intent, questionKind, matchedOpt, usedValues)) {
+                    return { value: matchedOpt, source: 'option_matcher', confidence: 0.85, questionKind };
+                }
+            }
+            const resumeFact = this.extractStrictResumeFact(questionText, fieldData);
+            if (resumeFact && this.isValidAnswerForField(intent, questionKind, resumeFact, usedValues)) {
+                return { value: resumeFact, source: 'resume_fact', confidence: 0.85, questionKind };
+            }
+            const strictLLM = await this.queryStrictEvidenceLLM(questionText, fieldData, context, questionKind);
+            if (strictLLM && this.isValidAnswerForField(intent, questionKind, strictLLM, usedValues)) {
+                return { value: strictLLM, source: 'llm_evidence_only', confidence: 0.80, questionKind };
+            }
+            return { value: null, source: 'missing_evidence', askUserRequired: true, questionKind };
+        }
+
+        // BEHAVIORAL_ESSAY path:
         // 1. If options exist (select / radio / combobox), pick the best candidate option
         if (fieldData.options && fieldData.options.length > 0) {
-            const matchedOpt = await this.matchOption(fieldData, context);
+            const matchedOpt = await this.matchOption(fieldData, { ...context, usedValues });
             if (matchedOpt) {
                 this.saveToMemory(questionText, matchedOpt, fieldData);
-                return { value: matchedOpt, source: 'option_matcher' };
+                return { value: matchedOpt, source: 'option_matcher', confidence: 0.85, questionKind };
             }
         }
 
-        // 2. LLM Reasoning with "Most Deserving Candidate" Persona (Cloudflare AI Worker / Chrome Built-in / Groq / Gemini)
+        // 2. LLM Reasoning for BEHAVIORAL_ESSAY
         if (this.llmClient && (this.llmClient.cfWorkerUrl || (this.llmClient.cfAccountId && this.llmClient.cfApiToken) || this.llmClient.provider === 'cloudflare' || this.llmClient.geminiApiKey || this.llmClient.groqApiKey || this.llmClient.provider === 'window_ai')) {
             try {
                 let optionsPrompt = '';
@@ -1271,36 +1695,31 @@ Exact replacement value:`;
                 const topSkills = skillsArr.slice(0, 6).join(', ');
                 const topAchievement = this.resumeData.experience?.[0]?.bullets?.[0] || '';
 
-                const systemPrompt = `You are an elite, top-tier candidate applying for the role of ${jobRole} at ${companyName}.
-You embody the most qualified, articulate, proactive, and deserving candidate for this job.
+                const systemPrompt = `You are a thoughtful, articulate candidate applying for the role of ${jobRole} at ${companyName}.
 Rules:
-1. Answer in the first-person ('I') directly, authentically, and assertively.
-2. Tone: Highly confident, results-oriented, professional, articulate, and enthusiastic.
-3. NEVER use generic clichés or repetitive filler like 'Based on my background and experience' or 'I am writing to express my interest'.
-4. For open-ended questions / textareas: Write 2-3 compelling, specific sentences (~50-80 words) highlighting relevant skills (${topSkills}), concrete outcomes, and genuine excitement for ${companyName}.
-5. For short questions (e.g., years, tools, links, availability): Output ONLY the direct, concise answer.
-6. For multiple choice options: Output ONLY the single best option matching an elite candidate.
-7. Return ONLY the final answer text with no quotes, markdown, or commentary.`;
+1. Answer in the first-person ('I') directly, authentically, and grounded ONLY in the candidate knowledge base below.
+2. NEVER fabricate metrics, percentages, employers, or skills not listed below. If you lack enough facts, reply with UNKNOWN.
+3. For behavioral questions / textareas: Write 2-3 specific sentences (~40-80 words) grounded in the candidate's real skills (${topSkills}) and achievements.
+4. Return ONLY the final answer text (or UNKNOWN) with no quotes, markdown, or commentary.`;
 
                 const prompt = `Application Question: "${questionText}"${optionsPrompt}
 
 Candidate Knowledge Base:
-- Full Name: ${p.full_name}
-- Current Title: ${p.current_title || 'Software Engineer'}
-- Years of Experience: ${p.years_of_experience || '3+'}
+- Full Name: ${p.full_name || ''}
+- Current Title: ${p.current_title || ''}
+- Years of Experience: ${p.years_of_experience || ''}
 - Core Skills: ${topSkills}
 - Primary Achievement: ${topAchievement}
-- Location: ${p.city}, ${p.country}
-- Work Authorization: Authorized to work in ${p.country}
+- Location: ${[p.city, p.country].filter(Boolean).join(', ')}
 - Target Company: ${companyName}
 - Target Position: ${jobRole}`;
 
                 const res = await this.llmClient.complete(systemPrompt, prompt);
-                if (res && res.trim() && !res.includes('UNKNOWN') && res.trim().length > 0) {
+                if (res && res.trim() && !/\bUNKNOWN\b/i.test(res) && res.trim().length > 0) {
                     const evalRes = this.evaluateGeneratedAnswer(res, questionText, fieldData, context);
                     if (evalRes.valid) {
                         this.saveToMemory(questionText, evalRes.text, fieldData);
-                        return { value: evalRes.text, source: 'llm_deserving_candidate', warnings: evalRes.warnings };
+                        return { value: evalRes.text, source: 'llm_deserving_candidate', confidence: 0.85, warnings: evalRes.warnings, questionKind };
                     }
                     console.warn(`[PersonalAgentBrain] ⚠️ LLM answer failed validation/evaluation. Falling back.`);
                 }
@@ -1309,44 +1728,24 @@ Candidate Knowledge Base:
             }
         }
 
-        // 3. Dynamic Resume-Grounded Synthesizer (Zero-API / Offline RAG)
-        // ONLY run narrative essay synthesizer on genuine open-ended narrative questions (never on short factual/date/numeric fields)
-        const isShortFactual = /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|branch|speciali[sz]ation|stipend|hourly\s*(?:rate|compensation)|college|university|school|institution|degree|roll\s*no|enrollment|register\s*number|pan|aadhaar|passport|license|start\s*month|how\s*long\s*(?:have\s*you\s*been|did\s*you)|how\s*many\s*(?:years|months))\b/i.test(questionText);
-        const allowSmartLogistics = /\b(notice\s*period|earliest\s*start\s*date)\b/i.test(questionText) && !fieldData.isNumeric && !(fieldData.maxLength > 0 && fieldData.maxLength <= 25);
-        const SmartEngine = (!isShortFactual && (this.isOpenEndedNarrativeQuestion(questionText, fieldData) || allowSmartLogistics)) ? getSmartAnswerEngine() : null;
+        // 3. Dynamic Resume-Grounded Synthesizer (strictly restricted to verified BEHAVIORAL_ESSAY fields)
+        const SmartEngine = getSmartAnswerEngine();
         if (SmartEngine) {
             try {
-                const smartRes = SmartEngine.generate(questionText, this.resumeData, this.profile, context);
+                const smartRes = SmartEngine.generate(questionText, this.resumeData, this.profile, context, { questionKind });
                 if (smartRes && smartRes.answer && smartRes.answer.trim().length > 0) {
                     const dynamicAnswer = this.applyFieldConstraints(smartRes.answer.trim(), questionText, fieldData);
-                    this.saveToMemory(questionText, dynamicAnswer, fieldData);
-                    return { value: dynamicAnswer, source: 'smart_candidate_synthesizer' };
+                    if (this.isValidAnswerForField(intent, questionKind, dynamicAnswer, usedValues)) {
+                        this.saveToMemory(questionText, dynamicAnswer, fieldData);
+                        return { value: dynamicAnswer, source: 'smart_candidate_synthesizer', confidence: 0.80, questionKind };
+                    }
                 }
             } catch (err) {
                 console.warn('[PersonalAgentBrain] Smart candidate synthesis error:', err);
             }
         }
 
-        // 4. Interactive User Fallback (Prompt user with AI recommendations)
-        // If question could not be generated and virtual cursor is active, prompt user
-        if (context.virtualCursor && typeof context.virtualCursor.askUser === 'function') {
-            const displayQuestion = questionText;
-            console.log(`[PersonalAgentBrain] ❓ Prompting user for question: "${displayQuestion}"`);
-            let optionsList = (fieldData.options || []).map(o => typeof o === 'string' ? o : (o.label || o.value)).filter(Boolean).slice(0, 8);
-            
-            const userChoice = await context.virtualCursor.askUser(
-                displayQuestion,
-                optionsList
-            );
-
-            if (userChoice && String(userChoice).trim() !== '') {
-                const ans = userChoice.trim();
-                this.saveToMemory(displayQuestion, ans, fieldData);
-                return { value: ans, source: 'user_interactive' };
-            }
-        }
-
-        return null;
+        return { value: null, source: 'missing_evidence', askUserRequired: true, questionKind };
     }
 
     /**
@@ -1486,14 +1885,14 @@ Candidate Knowledge Base:
             if (!cityVal && p.street_address && p.street_address.length <= 60) {
                 cityVal = p.street_address.trim();
             }
-            const isLocationQuestion = /location/i.test(cleanLabel);
+            const isLocationQuestion = /location/i.test(cleanLabel) && !/\bcity\b/i.test(cleanLabel);
             if (isLocationQuestion && cityVal && p.country && !cityVal.toLowerCase().includes(p.country.toLowerCase())) {
                 return `${cityVal}, ${p.country}`;
             }
             return cityVal || null;
         }
         if (/country(?:\s*[\/\-]?\s*region)?|nationality/i.test(cleanLabel)) {
-            return p.country || 'India';
+            return p.country || null;
         }
         if (/(?:^|\b)state\b|province|\bregion\b|state\/province/i.test(cleanLabel)) {
             return p.state || null;
@@ -1502,51 +1901,72 @@ Candidate Knowledge Base:
             return p.zip || null;
         }
 
+        const normUrl = (u) => {
+            if (!u || typeof u !== 'string') return null;
+            const s = u.trim();
+            if (!s) return null;
+            if (/^(https?:\/\/|www\.|@)/i.test(s)) return s;
+            if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(s)) return `https://${s}`;
+            return null;
+        };
+
         // --- 4. Resume & Links ---
         if (/resume|cv|curriculum\s*vitae/i.test(cleanLabel) || /paste.*resume|upload.*resume|host.*resume/i.test(cleanLabel)) {
-            return p.resume_url || p.resume_link || p.portfolio || p.linkedin || p.github || (p.full_name ? `https://${p.full_name.toLowerCase().replace(/\s+/g, '')}-resume.dev` : null);
+            return normUrl(p.resume_url || p.resume_link || p.portfolio || p.linkedin || p.github) || null;
         }
-        if (intent === 'linkedin' || /linkedin/i.test(cleanLabel)) {
-            return p.linkedin || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_\-\/]+/i)?.[0] : null) || null;
-        }
-        if (intent === 'github' || /github/i.test(cleanLabel)) {
-            return p.github || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?github\.com\/[a-zA-Z0-9_\-\.]+/i)?.[0] : null) || null;
-        }
-        if (intent === 'twitter' || /twitter|\bx\b.*(?:profile|handle|fka|url)|x\s*\(fka\s*twitter\)/i.test(cleanLabel)) {
-            return p.twitter || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null) || null;
+        if (intent === 'linkedin' || (/linkedin/i.test(cleanLabel) && intent !== 'social_other')) {
+            return normUrl(p.linkedin || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_\-\/]+/i)?.[0] : null)) || null;
         }
         if (
+            intent === 'social_other' ||
             intent === 'social_network' ||
-            /other\s*social|social\s*network|social\s*media|social\s*profile|social\s*link|other\s*profile/i.test(cleanLabel)
+            /other\s*social|social\s*network|social\s*media|social\s*profile|social\s*link/i.test(cleanLabel)
         ) {
-            const gh = p.github || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?github\.com\/[a-zA-Z0-9_\-\.]+/i)?.[0] : null);
-            const tw = p.twitter || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null);
-            const port = p.portfolio || p.website;
-            const li = p.linkedin || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_\-\/]+/i)?.[0] : null);
-            return gh || tw || port || li || null;
+            const usedSet = (fieldData && fieldData.usedValues instanceof Set)
+                ? fieldData.usedValues
+                : (fieldData?.context?.usedValues instanceof Set ? fieldData.context.usedValues : new Set());
+            return this.resolveSocialOther(usedSet);
+        }
+        if (intent === 'github' || /github/i.test(cleanLabel)) {
+            return normUrl(p.github || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?github\.com\/[a-zA-Z0-9_\-\.]+/i)?.[0] : null)) || null;
+        }
+        if (intent === 'twitter' || /twitter|\bx\b.*(?:profile|handle|fka|url)|x\s*\(fka\s*twitter\)/i.test(cleanLabel)) {
+            return normUrl(p.twitter || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null)) || null;
         }
         if (intent === 'portfolio' || /portfolio|personal\s*website|website|blog|personal\s*site/i.test(cleanLabel)) {
-            return p.portfolio || p.website || p.github || null;
+            return normUrl(p.portfolio || p.website || p.github) || null;
         }
         if (inputType === 'url' || placeholder.includes('url') || placeholder.includes('link') || placeholder.includes('http')) {
-            if (/resume/i.test(cleanLabel)) return p.resume_url || p.portfolio || p.linkedin;
-            if (/github/i.test(cleanLabel)) return p.github;
-            if (/linkedin/i.test(cleanLabel)) return p.linkedin;
-            if (/twitter|x\s*\(fka/i.test(cleanLabel)) return p.twitter;
-            if (/social/i.test(cleanLabel)) return p.github || p.twitter || p.portfolio || p.linkedin || null;
-            if (/portfolio|website/i.test(cleanLabel)) return p.portfolio || p.website;
-            return p.portfolio || p.linkedin || p.github || p.resume_url || null;
+            if (/resume/i.test(cleanLabel)) return normUrl(p.resume_url || p.portfolio || p.linkedin);
+            if (/github/i.test(cleanLabel)) return normUrl(p.github);
+            if (/linkedin/i.test(cleanLabel)) return normUrl(p.linkedin);
+            if (/twitter|x\s*\(fka/i.test(cleanLabel)) return normUrl(p.twitter);
+            if (/social/i.test(cleanLabel)) {
+                const usedSet = (fieldData && fieldData.usedValues instanceof Set)
+                    ? fieldData.usedValues
+                    : (fieldData?.context?.usedValues instanceof Set ? fieldData.context.usedValues : new Set());
+                return this.resolveSocialOther(usedSet);
+            }
+            if (/portfolio|website/i.test(cleanLabel)) return normUrl(p.portfolio || p.website);
+            return normUrl(p.portfolio || p.linkedin || p.github || p.resume_url) || null;
         }
 
         // --- 5. Gender ---
         const isExplicitlyGenderLabel = /\bgender\b|\bsex\b/i.test(cleanLabel);
         const isConflictingNoun = /\b(social|network|link|url|location|city|company|title|experience|salary|other\s+(?:social|link|profile|info|detail))\b/i.test(cleanLabel);
         if (isExplicitlyGenderLabel || (intent === 'gender' && !isConflictingNoun)) {
-            return p.gender || 'Male';
+            return p.gender || null;
         }
 
         // --- 6. Earliest Start Date & Notice Period Reasoning ---
+        if (/notice\s*period/i.test(cleanLabel) && inputType !== 'date' && p.notice_period) {
+            if (fieldData.isNumeric || fieldData.forceNumeric || (fieldData.maxLength > 0 && fieldData.maxLength <= 15)) {
+                return this.deriveNumericOrShortFallback(cleanLabel, p.notice_period, fieldData);
+            }
+            return p.notice_period;
+        }
         if (/earliest\s*(?:start|joining|date|available)|start\s*date|joining\s*date|when\s*can\s*you\s*start|available\s*(?:start\s*)?date|earliest\s*date/i.test(cleanLabel)) {
+            if (!p.notice_period) return null;
             const isDateField = inputType === 'date' || /yyyy|dd[\/-]mm|mm[\/-]dd|date/i.test(placeholder) || /date/i.test(nameAttr);
             const formatHint = inputType === 'date' ? 'date_input' : (/dd[\/-]mm/i.test(placeholder) ? 'DD/MM/YYYY' : (/mm[\/-]dd/i.test(placeholder) ? 'MM/DD/YYYY' : 'YYYY-MM-DD'));
             if (isDateField || /date/i.test(cleanLabel)) {
@@ -1556,9 +1976,14 @@ Candidate Knowledge Base:
         }
 
         // --- 6.5 Screening & Candidate Eligibility ---
-        // Referral / Did someone suggest you apply
-        if (/\bsuggest(?:ed)?\s*you\s*apply|\bsomeone.*\bsuggest|\breferr(?:ed|al)\b|if\s*(?:not|so).*(?:type|enter)\s*n\/?a/i.test(cleanLabel)) {
-            return p.referrer_name || p.referred_by || 'N/A';
+        // Referral / Did someone suggest you apply (only return 'N/A' when field explicitly asks for N/A)
+        if (/\bsuggest(?:ed)?\s*you\s*apply|\bsomeone.*\bsuggest/i.test(cleanLabel) || /if\s*not.*(?:type|enter|write)?\s*n\/?a/i.test(cleanLabel)) {
+            if (p.referrer_name || p.referred_by) return p.referrer_name || p.referred_by;
+            if (/if\s*not.*(?:type|enter|write)?\s*n\/?a/i.test(cleanLabel)) return 'N/A';
+            return null;
+        }
+        if (/\breferr(?:ed|al)\b/i.test(cleanLabel)) {
+            return p.referrer_name || p.referred_by || null;
         }
 
         // Essential functions & reasonable accommodation
@@ -1587,7 +2012,7 @@ Candidate Knowledge Base:
 
         // --- 8. Work Authorization & Country Eligibility ---
         if (/without\s*(?:required\s*)?sponsorship/i.test(cleanLabel)) {
-            return 'Yes';
+            return p.work_authorization ? (p.work_authorization === 'Yes' ? 'Yes' : 'No') : null;
         }
         if (/authorized\s*to\s*work|legal.*work|eligib/i.test(cleanLabel)) {
             let targetCountry = '';
@@ -1599,13 +2024,14 @@ Candidate Knowledge Base:
                     targetCountry = match[1].trim();
                 }
             }
+            if (!p.country && !p.work_authorization) return null;
             return this.isEligibleInCountry(targetCountry) ? 'Yes' : 'No';
         }
         if (/require.*sponsorship|sponsor.*visa/i.test(cleanLabel)) {
-            return p.require_sponsorship || 'No';
+            return p.require_sponsorship || null;
         }
         if (/hourly.*(?:compensation|rate|salary|range)|compensation\s*range.*hourly|hourly\s*target/i.test(cleanLabel)) {
-            return p.hourly_rate || p.target_hourly || '$50 - $70';
+            return p.hourly_rate || p.target_hourly || null;
         }
 
         // --- 9. Professional Experience & Notice Period ---
@@ -1621,22 +2047,23 @@ Candidate Knowledge Base:
             }
         }
         if (/notice\s*period|availability|how\s*soon|joining\s*time/i.test(cleanLabel)) {
+            if (!p.notice_period) return null;
             if (fieldData.isNumeric || fieldData.forceNumeric || (fieldData.maxLength > 0 && fieldData.maxLength <= 15)) {
-                return this.deriveNumericOrShortFallback(cleanLabel, p.notice_period || 'Immediately', fieldData);
+                return this.deriveNumericOrShortFallback(cleanLabel, p.notice_period, fieldData);
             }
-            return p.notice_period || 'Immediately';
+            return p.notice_period;
         }
         if (/current\s*(?:salary|ctc|compensation|pay|package)|\bpresent\s*(?:salary|ctc)\b/i.test(cleanLabel)) {
             if (p.current_salary && /\d/.test(String(p.current_salary))) {
                 return this.deriveNumericOrShortFallback(cleanLabel, p.current_salary, { ...fieldData, forceNumeric: true });
             }
-            return this.deriveNumericOrShortFallback(cleanLabel, '', { ...fieldData, forceNumeric: true });
+            return null;
         }
         if (/salary|compensation|expected\s*(?:pay|ctc)|desired\s*(?:salary|pay)|remuneration|\bctc\b/i.test(cleanLabel)) {
-            if (p.expected_salary && /\d/.test(String(p.expected_salary)) && !fieldData.isNumeric && !fieldData.forceNumeric && !(fieldData.maxLength > 0 && fieldData.maxLength <= 25)) {
+            if (p.expected_salary && /\d/.test(String(p.expected_salary))) {
                 return this.deriveNumericOrShortFallback(cleanLabel, p.expected_salary, { ...fieldData, forceNumeric: true });
             }
-            return this.deriveNumericOrShortFallback(cleanLabel, p.expected_salary || '', { ...fieldData, forceNumeric: true });
+            return null;
         }
 
         // --- 10. Skills ---
@@ -1747,9 +2174,9 @@ Candidate Knowledge Base:
             if (directOpt) return typeof directOpt === 'string' ? directOpt : (directOpt.value || directOpt.label);
         }
 
-        // 2. Gender Selection (Direct matching Male/Female, NEVER default to Decline if known)
-        if (/\bgender\b|\bsex\b/i.test(label)) {
-            const userGender = (p.gender || 'Male').toLowerCase();
+        // 2. Gender Selection (only when profile gender is known)
+        if (/\bgender\b|\bsex\b/i.test(label) && p.gender) {
+            const userGender = String(p.gender).toLowerCase();
             if (/male|man/i.test(userGender) && !/fe/i.test(userGender)) {
                 const maleOpt = options.find(o => {
                     const t = String(o.label || o.value || o).trim().toLowerCase();
@@ -1765,15 +2192,17 @@ Candidate Knowledge Base:
             }
         }
 
-        // 3. Country Code Dropdown (e.g., India (+91), +91, 91)
+        // 3. Country Code Dropdown (only if country_code/phone/country is known)
         if (/country\s*code|dial(?:ing)?\s*code|calling\s*code|phone\s*prefix|\bisd\b/i.test(label)) {
-            const dialWithPlus = this.getCountryCode(true); // +91
-            const dialDigits = this.getCountryCode(false);  // 91
-            const opt = options.find(o => {
-                const text = String(o.label || o.value || o).toLowerCase();
-                return text.includes(dialWithPlus) || text.includes(`+${dialDigits}`) || text.includes(`(${dialDigits})`) || text.includes('india');
-            });
-            if (opt) return typeof opt === 'string' ? opt : (opt.value || opt.label);
+            const dialWithPlus = this.getCountryCode(true);
+            const dialDigits = this.getCountryCode(false);
+            if (dialWithPlus) {
+                const opt = options.find(o => {
+                    const text = String(o.label || o.value || o).toLowerCase();
+                    return text.includes(dialWithPlus) || text.includes(`+${dialDigits}`) || text.includes(`(${dialDigits})`) || (/india/i.test(p.country || '') && text.includes('india'));
+                });
+                if (opt) return typeof opt === 'string' ? opt : (opt.value || opt.label);
+            }
         }
 
         // 3.5 Essential Functions & Accommodations
@@ -1832,8 +2261,8 @@ Candidate Knowledge Base:
         }
 
         // 6. Notice Period & Availability Options
-        if (/notice\s*period|availability|start\s*date|earliest\s*date|join(?:ing)?|how\s*soon/i.test(label)) {
-            const userNotice = (p.notice_period || 'Immediately').toLowerCase();
+        if (/notice\s*period|availability|start\s*date|earliest\s*date|join(?:ing)?|how\s*soon/i.test(label) && p.notice_period) {
+            const userNotice = String(p.notice_period).toLowerCase();
             const opt = options.find(o => {
                 const text = String(o.label || o.value || o).toLowerCase();
                 if (/immediate|now/i.test(userNotice) && /immediate|now|less\s*than/i.test(text)) return true;
@@ -1979,24 +2408,22 @@ Candidate Knowledge Base:
 - Email: ${p.email}
 - Phone: ${p.phone}
 - Country Code: ${this.getCountryCode(true)}
-- Location: ${p.city}, ${p.country}
+- Location: ${[p.city, p.country].filter(Boolean).join(', ')}
 - Current Company: ${p.current_company || 'None'}
 - Past Employers / Work History: ${Array.from(this.knownCompanies || []).join(', ') || p.current_company || 'None'}
-- Job Title: ${p.current_title}
-- Total Experience: ${p.years_of_experience}
-- Notice Period: ${p.notice_period}
-- Earliest Joining Date: ${this.calculateEarliestStartDate('YYYY-MM-DD')}
-- Gender: ${p.gender || 'Male'}
-- Work Authorization in ${p.country}: Yes
+- Job Title: ${p.current_title || ''}
+- Total Experience: ${p.years_of_experience || ''}
+- Notice Period: ${p.notice_period || ''}
+- Earliest Joining Date: ${p.notice_period ? this.calculateEarliestStartDate('YYYY-MM-DD') : ''}
+- Gender: ${p.gender || 'Unknown'}
+- Work Authorization: ${p.work_authorization || 'Unknown'}
 - Target Company Applying To: ${context?.company || 'Unknown'}
 
 Reasoning Rules:
 1. If the question asks if the candidate is an ex-employee / former employee / previously worked for ${context?.company || 'this company'}, and the company is NOT in Past Employers, answer "No".
-2. If the question asks if the candidate is authorized or eligible to work in ${p.country || 'India'}, answer "Yes".
-3. If the question asks for earliest start date or joining date, provide ${this.calculateEarliestStartDate('YYYY-MM-DD')}.
-4. If options are listed above, pick the single option that matches best and return ONLY that option string.
-5. If open-ended text question, write a concise 1-2 sentence professional first-person response.
-6. If impossible to answer, reply UNKNOWN.`;
+2. Answer ONLY from explicit candidate facts above. If the answer is unknown or not stated, reply UNKNOWN.
+3. If options are listed above, pick the single option that matches best (or UNKNOWN) and return ONLY that option string.
+4. For open-ended behavioral questions, write a concise 1-2 sentence factual first-person response; for single-line factual questions, reply ONLY with the direct fact or UNKNOWN.`;
 
                 const res = await this.llmClient.complete(
                     'You are an intelligent form reasoning agent. Output ONLY the raw answer string with no quotes, markdown, or explanations.',
@@ -2100,6 +2527,9 @@ Reasoning Rules:
         // 3. Address & Location
         if (/\b(?:city|present\s*location|current\s*location|your\s*location)\b/i.test(q) || (/\blocation\b/i.test(q) && !/relocat|preferred/i.test(q))) {
             updates.city = normAns;
+            if (/\blocation\b/i.test(q)) {
+                updates.location = normAns;
+            }
         } else if (/\bstate\b|province|region/i.test(q)) {
             updates.state = normAns;
         } else if (/\bcountry\b/i.test(q)) {
@@ -2121,8 +2551,13 @@ Reasoning Rules:
         } else if (/portfolio|personal\s*website/i.test(q)) {
             updates.portfolio = normAns;
             updates.personalWebsite = normAns;
-        } else if (/twitter|x\s*\(fka/i.test(q)) {
+        } else if (/\btwi?tter\b|x\s*\(fka|\bx\s*profile\b|\bx\s*handle\b/i.test(q)) {
             updates.twitter = normAns;
+        } else if (/other\s*social|social\s*network|social\s*media|social\s*profile|social\s*link/i.test(q)) {
+            if (/github\.com/i.test(normAns)) updates.github = normAns;
+            else if (/(?:twitter|x)\.com|^@/i.test(normAns)) updates.twitter = normAns;
+            else if (/linkedin\.com/i.test(normAns)) { updates.linkedin = normAns; updates.linkedIn = normAns; }
+            else { updates.portfolio = normAns; updates.personalWebsite = normAns; }
         } else if (/website/i.test(q) && !updates.portfolio) {
             updates.portfolio = normAns;
             updates.personalWebsite = normAns;
@@ -2221,13 +2656,23 @@ Reasoning Rules:
     }
 
     /**
-     * Store question-answer pairs and update structured profile in storage
+     * Store question-answer pairs and optionally persist structured profile attributes in storage.
+     * Supports options = { sessionOnly: boolean, userConfirmed: boolean }.
      */
-    saveToMemory(question, answer, fieldData = {}) {
+    saveToMemory(question, answer, fieldData = {}, options = {}) {
         if (!question || !answer) return;
         const cleanQ = this.cleanQuestionLabel(question);
         const normAns = String(answer).trim();
         if (!this.isValidAnswerForField(normAns, cleanQ || question, fieldData)) {
+            return;
+        }
+
+        // Always update in-memory session cache for current page/application continuity
+        this.answerCache.set(cleanQ.toLowerCase().trim(), normAns);
+        if (question) this.answerCache.set(question.toLowerCase().trim(), normAns);
+
+        // If company/role-specific or explicitly session-scoped, do NOT persist permanently across applications
+        if (options && options.sessionOnly) {
             return;
         }
 
@@ -2242,6 +2687,7 @@ Reasoning Rules:
             question: cleanQ,
             rawQuestion: question,
             answer: normAns,
+            user_confirmed: Boolean(options?.userConfirmed),
             timestamp: Date.now()
         };
 
@@ -2253,6 +2699,11 @@ Reasoning Rules:
 
         // Extract semantic key-value profile updates (deep-merging customFields)
         const updates = this.extractSemanticProfileUpdates(cleanQ || question, normAns, fieldData);
+        if (options && options.userConfirmed) {
+            if (updates.country) updates.country_user_confirmed = true;
+            if (updates.gender) updates.gender_user_confirmed = true;
+            if (Object.keys(updates).length > 0) updates.user_confirmed = true;
+        }
         if (Object.keys(updates).length > 0) {
             const mergedCustom = Object.assign({}, this.profile.customFields || {}, updates.customFields || {});
             Object.assign(this.profile, updates);
@@ -2266,13 +2717,9 @@ Reasoning Rules:
         if (this.contextGraphEngine) {
             this.contextGraphEngine.recordQA(cleanQ || question, normAns, fieldData?.intent || fieldData?.semanticIntent?.intent, {
                 fieldId: fieldData?.id,
-                source: 'user_learning'
+                source: options?.userConfirmed ? 'user_confirmed' : 'user_learning'
             });
         }
-
-        // Immediately update memory cache
-        this.answerCache.set(cleanQ.toLowerCase().trim(), normAns);
-        if (question) this.answerCache.set(question.toLowerCase().trim(), normAns);
 
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
             chrome.storage.local.get(['userProfile', 'autofillProfile', 'profile', 'qa_cache'], (res) => {
