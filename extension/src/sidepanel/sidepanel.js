@@ -217,7 +217,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         'src/contentScript/agent/workflow/ATSWorkflowAdapters.js',
         'src/contentScript/agent/workflow/WorkflowStateMachine.js',
         'src/contentScript/agent/workflow/WorkflowRecorder.js',
+        'src/contentScript/agent/HumanBehaviorSimulator.js',
         'src/contentScript/agent/LinkedInEasyApplyAgent.js',
+        'src/contentScript/agent/LinkedInJobQueueRunner.js',
         'src/contentScript/agent/AutonomousAgentOrchestrator.js',
         'src/contentScript/content-script.js'
     ];
@@ -2012,23 +2014,115 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // ──────────────────────────────────────────────────────────────────────────
-    // TAB 4B: LINKEDIN AUTO APPLY
+    // TAB 4B: LINKEDIN AUTO APPLY & JOB QUEUE SETTINGS
     // ──────────────────────────────────────────────────────────────────────────
     const btnStartLinkedInAutoApply = document.getElementById('btnStartLinkedInAutoApply');
+    const btnPauseLinkedInQueue = document.getElementById('btnPauseLinkedInQueue');
     const btnStopLinkedInAutoApply = document.getElementById('btnStopLinkedInAutoApply');
+    const btnApplyLinkedInFilters = document.getElementById('btnApplyLinkedInFilters');
+    const linkedinFilterSource = document.getElementById('linkedinFilterSource');
+    const linkedinCustomFilterFields = document.getElementById('linkedinCustomFilterFields');
     const linkedinStatusBadge = document.getElementById('linkedinStatusBadge');
     const linkedinAppliedCount = document.getElementById('linkedinAppliedCount');
     const linkedinSkippedCount = document.getElementById('linkedinSkippedCount');
     const linkedinFailedCount = document.getElementById('linkedinFailedCount');
     const linkedinLiveStatus = document.getElementById('linkedinLiveStatus');
+    let isQueuePausedUI = false;
+
+    const getQueueSettingsFromUI = () => ({
+        filterSource: linkedinFilterSource?.value || 'page',
+        keywords: (document.getElementById('linkedinFilterKeywords')?.value || '').trim(),
+        location: (document.getElementById('linkedinFilterLocation')?.value || '').trim(),
+        datePosted: document.getElementById('linkedinFilterDate')?.value || '',
+        experienceLevel: document.getElementById('linkedinFilterExp')?.value || '',
+        workplaceType: document.getElementById('linkedinFilterWorkplace')?.value || '',
+        easyApplyOnly: document.getElementById('linkedinFilterEasyApply')?.checked !== false,
+        excludedTitles: (document.getElementById('linkedinExcludedTitles')?.value || '').trim(),
+        excludedCompanies: (document.getElementById('linkedinExcludedCompanies')?.value || '').trim(),
+        maxApplicationsPerSession: parseInt(document.getElementById('linkedinMaxApps')?.value || '15', 10) || 15,
+        autoSubmit: document.getElementById('linkedinAutoSubmit')?.checked !== false,
+        skipAlreadyApplied: document.getElementById('linkedinSkipApplied')?.checked !== false,
+        unfollowCompany: document.getElementById('linkedinUnfollowCompany')?.checked !== false
+    });
+
+    const persistQueueSettings = () => {
+        const s = getQueueSettingsFromUI();
+        if (chrome?.storage?.local) {
+            chrome.storage.local.set({ linkedinQueueSettings: s });
+        }
+        return s;
+    };
+
+    const syncCustomFilterVisibility = () => {
+        if (linkedinCustomFilterFields && linkedinFilterSource) {
+            linkedinCustomFilterFields.style.display = linkedinFilterSource.value === 'custom' ? 'block' : 'none';
+        }
+    };
+
+    // Restore persisted Job Queue Settings on sidepanel open
+    if (chrome?.storage?.local) {
+        chrome.storage.local.get(['linkedinQueueSettings'], (res) => {
+            const s = res?.linkedinQueueSettings;
+            if (s && typeof s === 'object') {
+                if (linkedinFilterSource && s.filterSource) linkedinFilterSource.value = s.filterSource;
+                if (document.getElementById('linkedinFilterKeywords')) document.getElementById('linkedinFilterKeywords').value = s.keywords || '';
+                if (document.getElementById('linkedinFilterLocation')) document.getElementById('linkedinFilterLocation').value = s.location || '';
+                if (document.getElementById('linkedinFilterDate')) document.getElementById('linkedinFilterDate').value = s.datePosted || '';
+                if (document.getElementById('linkedinFilterExp')) document.getElementById('linkedinFilterExp').value = s.experienceLevel || '';
+                if (document.getElementById('linkedinFilterWorkplace')) document.getElementById('linkedinFilterWorkplace').value = s.workplaceType || '';
+                if (document.getElementById('linkedinFilterEasyApply')) document.getElementById('linkedinFilterEasyApply').checked = s.easyApplyOnly !== false;
+                if (document.getElementById('linkedinExcludedTitles') && s.excludedTitles !== undefined) document.getElementById('linkedinExcludedTitles').value = s.excludedTitles;
+                if (document.getElementById('linkedinExcludedCompanies')) document.getElementById('linkedinExcludedCompanies').value = s.excludedCompanies || '';
+                if (document.getElementById('linkedinMaxApps') && s.maxApplicationsPerSession) document.getElementById('linkedinMaxApps').value = String(s.maxApplicationsPerSession);
+                if (document.getElementById('linkedinAutoSubmit')) document.getElementById('linkedinAutoSubmit').checked = s.autoSubmit !== false;
+                if (document.getElementById('linkedinSkipApplied')) document.getElementById('linkedinSkipApplied').checked = s.skipAlreadyApplied !== false;
+                if (document.getElementById('linkedinUnfollowCompany')) document.getElementById('linkedinUnfollowCompany').checked = s.unfollowCompany !== false;
+            }
+            syncCustomFilterVisibility();
+        });
+    }
+
+    ['linkedinFilterSource', 'linkedinFilterKeywords', 'linkedinFilterLocation', 'linkedinFilterDate', 'linkedinFilterExp', 'linkedinFilterWorkplace', 'linkedinFilterEasyApply', 'linkedinExcludedTitles', 'linkedinExcludedCompanies', 'linkedinMaxApps', 'linkedinAutoSubmit', 'linkedinSkipApplied', 'linkedinUnfollowCompany'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('change', () => {
+                syncCustomFilterVisibility();
+                persistQueueSettings();
+            });
+        }
+    });
+
+    if (btnApplyLinkedInFilters) {
+        btnApplyLinkedInFilters.addEventListener('click', async () => {
+            const tab = await getActiveTab();
+            if (!tab || !tab.url || !tab.url.includes('linkedin.com/jobs')) {
+                if (linkedinLiveStatus) linkedinLiveStatus.textContent = 'Please open a LinkedIn Jobs page first.';
+                return;
+            }
+            const settings = persistQueueSettings();
+            await ensureContentScriptsInjected(tab.id);
+            await sendMessageSafe(tab.id, { type: 'APPLY_LINKEDIN_FILTERS', settings });
+            if (linkedinLiveStatus) linkedinLiveStatus.textContent = 'Applied custom filters to LinkedIn Jobs URL.';
+        });
+    }
 
     chrome.runtime.onMessage.addListener((msg) => {
-        if (msg && msg.type === 'LINKEDIN_APPLY_PROGRESS') {
+        if (msg && (msg.type === 'LINKEDIN_QUEUE_PROGRESS' || msg.type === 'LINKEDIN_APPLY_PROGRESS')) {
             if (linkedinAppliedCount) linkedinAppliedCount.textContent = String(msg.applied ?? 0);
             if (linkedinSkippedCount) linkedinSkippedCount.textContent = String(msg.skipped ?? 0);
             if (linkedinFailedCount) linkedinFailedCount.textContent = String(msg.failed ?? 0);
             if (linkedinLiveStatus && msg.statusText) linkedinLiveStatus.textContent = msg.statusText;
-            if (msg.statusText && /applied to|finished active modal/i.test(msg.statusText)) {
+            if (msg.type === 'LINKEDIN_QUEUE_PROGRESS' && linkedinStatusBadge) {
+                const st = msg.state || 'idle';
+                isQueuePausedUI = st === 'paused' || st === 'paused_input';
+                if (btnPauseLinkedInQueue) {
+                    btnPauseLinkedInQueue.disabled = !(st === 'running' || isQueuePausedUI);
+                    btnPauseLinkedInQueue.textContent = isQueuePausedUI ? '▶ Resume' : '⏸ Pause';
+                }
+                linkedinStatusBadge.textContent = st === 'running' ? 'Running' : (isQueuePausedUI ? 'Paused' : (st === 'security_halt' ? 'Halted' : (st === 'completed' ? 'Done' : 'Stopped')));
+                linkedinStatusBadge.className = st === 'running' ? 'badge-pill status-running' : 'badge-pill status-idle';
+            }
+            if (msg.statusText && /applied to|completed|finished active modal/i.test(msg.statusText)) {
                 loadKanbanData();
             }
         }
@@ -2043,32 +2137,36 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
-            const maxApplications = parseInt(document.getElementById('linkedinMaxApps')?.value || '15', 10) || 15;
-            const autoSubmit = document.getElementById('linkedinAutoSubmit')?.checked !== false;
-            const unfollowCompany = document.getElementById('linkedinUnfollowCompany')?.checked !== false;
-
+            const settings = persistQueueSettings();
             if (linkedinStatusBadge) {
                 linkedinStatusBadge.textContent = 'Running';
                 linkedinStatusBadge.className = 'badge-pill status-running';
             }
-            if (linkedinLiveStatus) linkedinLiveStatus.textContent = 'Starting LinkedIn Easy Apply Autopilot...';
+            if (linkedinLiveStatus) linkedinLiveStatus.textContent = 'Starting Filter-Aware LinkedIn Easy Apply Queue...';
             btnStartLinkedInAutoApply.disabled = true;
+            if (btnPauseLinkedInQueue) {
+                btnPauseLinkedInQueue.disabled = false;
+                btnPauseLinkedInQueue.textContent = '⏸ Pause';
+                isQueuePausedUI = false;
+            }
 
             try {
                 await ensureContentScriptsInjected(tab.id);
                 const resp = await sendMessageSafe(tab.id, {
-                    type: 'START_LINKEDIN_AUTO_APPLY',
+                    type: 'START_LINKEDIN_QUEUE',
                     profile: currentProfile,
-                    maxApplications,
-                    autoSubmit,
-                    unfollowCompany
+                    settings,
+                    navigateToFilteredUrl: settings.filterSource === 'custom',
+                    maxApplications: settings.maxApplicationsPerSession,
+                    autoSubmit: settings.autoSubmit,
+                    unfollowCompany: settings.unfollowCompany
                 });
                 if (resp && resp.result) {
                     if (linkedinAppliedCount) linkedinAppliedCount.textContent = String(resp.result.applied ?? 0);
                     if (linkedinSkippedCount) linkedinSkippedCount.textContent = String(resp.result.skipped ?? 0);
                     if (linkedinFailedCount) linkedinFailedCount.textContent = String(resp.result.failed ?? 0);
                 }
-                if (linkedinStatusBadge) {
+                if (linkedinStatusBadge && resp?.result?.status !== 'security_halt') {
                     linkedinStatusBadge.textContent = 'Done';
                     linkedinStatusBadge.className = 'badge-pill status-idle';
                 }
@@ -2081,7 +2179,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             } finally {
                 btnStartLinkedInAutoApply.disabled = false;
+                if (btnPauseLinkedInQueue) btnPauseLinkedInQueue.disabled = true;
             }
+        });
+    }
+
+    if (btnPauseLinkedInQueue) {
+        btnPauseLinkedInQueue.addEventListener('click', async () => {
+            const tab = await getActiveTab();
+            if (!tab) return;
+            const msgType = isQueuePausedUI ? 'RESUME_LINKEDIN_QUEUE' : 'PAUSE_LINKEDIN_QUEUE';
+            chrome.tabs.sendMessage(tab.id, { type: msgType }).catch(() => {});
         });
     }
 
@@ -2089,12 +2197,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnStopLinkedInAutoApply.addEventListener('click', async () => {
             const tab = await getActiveTab();
             if (tab) {
+                chrome.tabs.sendMessage(tab.id, { type: 'STOP_LINKEDIN_QUEUE' }).catch(() => {});
                 chrome.tabs.sendMessage(tab.id, { type: 'AGENT_SESSION_STOP' }).catch(() => {});
             }
             if (linkedinStatusBadge) {
                 linkedinStatusBadge.textContent = 'Stopped';
                 linkedinStatusBadge.className = 'badge-pill status-idle';
             }
+            if (btnPauseLinkedInQueue) btnPauseLinkedInQueue.disabled = true;
             if (linkedinLiveStatus) linkedinLiveStatus.textContent = 'Stopped by user.';
         });
     }

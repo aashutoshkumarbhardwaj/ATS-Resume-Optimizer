@@ -162,6 +162,24 @@ class PersonalAgentBrain {
                 last_name: pickVal('last_name', 'lastName', 'family_name', 'familyName', 'surname'),
                 preferred_name: pickVal('preferred_name', 'preferredName', 'nickname'),
                 gender: pickVal('gender', 'sex') || '',
+                age: pickVal('age') || '',
+                age_range: pickVal('age_range', 'ageRange') || '',
+                date_of_birth: pickVal('date_of_birth', 'dateOfBirth', 'dob') || '',
+                race_ethnicity: pickVal('race_ethnicity', 'raceEthnicity', 'ethnicity') || '',
+                ethnicity: pickVal('ethnicity', 'race_ethnicity', 'raceEthnicity') || '',
+                veteran_status: pickVal('veteran_status', 'veteranStatus', 'veteran') || '',
+                disability_status: pickVal('disability_status', 'disabilityStatus', 'disability') || '',
+                auto_acknowledge_privacy: Boolean(
+                    localData.autoAcknowledgePrivacy ||
+                    localData.autoAcknowledgeDisclosures ||
+                    autoProfile?.auto_acknowledge_privacy ||
+                    autoProfile?.autoAcknowledgePrivacy ||
+                    userModelProfile?.auto_acknowledge_privacy ||
+                    userModelProfile?.autoAcknowledgePrivacy
+                ),
+                user_confirmed: Boolean(autoProfile?.user_confirmed || dbProfile?.user_confirmed || userModelProfile?.user_confirmed || sessionProfile?.user_confirmed),
+                gender_user_confirmed: Boolean(autoProfile?.gender_user_confirmed || dbProfile?.gender_user_confirmed || userModelProfile?.gender_user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
+                age_user_confirmed: Boolean(autoProfile?.age_user_confirmed || dbProfile?.age_user_confirmed || userModelProfile?.age_user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
                 
                 // Contact
                 email: pickVal('email', 'userEmail', 'user_email', 'contact_email'),
@@ -515,6 +533,111 @@ class PersonalAgentBrain {
             }
         }
         return false;
+    }
+
+    /**
+     * Compute confirmed candidate age in years from profile.age or profile.date_of_birth / dob / dateOfBirth
+     */
+    getCandidateAge() {
+        const p = this.profile || {};
+        if (p.user_confirmed === false || p.age_user_confirmed === false) return null;
+        if (p.age !== undefined && p.age !== null && String(p.age).trim() !== '') {
+            const parsed = Number(String(p.age).trim());
+            if (Number.isFinite(parsed) && parsed >= 14 && parsed <= 100) {
+                return Math.floor(parsed);
+            }
+        }
+        const dobStr = p.date_of_birth || p.dob || p.dateOfBirth || '';
+        if (dobStr && typeof dobStr === 'string') {
+            const d = new Date(dobStr.trim());
+            if (!Number.isNaN(d.getTime())) {
+                const now = new Date();
+                let age = now.getFullYear() - d.getFullYear();
+                const m = now.getMonth() - d.getMonth();
+                if (m < 0 || (m === 0 && now.getDate() < d.getDate())) {
+                    age--;
+                }
+                if (age >= 14 && age <= 100) return age;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Parse numeric interval labels such as "20 - 29", "18-24", "2-3 years", "20+", "< 1", "20"
+     */
+    parseNumericRange(rawText) {
+        const text = String(rawText || '').trim().toLowerCase().replace(/,/g, '');
+        if (!text) return null;
+
+        // Open lower bound: "< 1", "less than 2", "under 25", "below 5"
+        const lessMatch = text.match(/(?:^|\b)(?:<|less\s*than|under|below)\s*(\d+(?:\.\d+)?)/i);
+        if (lessMatch) {
+            return { min: -Infinity, max: parseFloat(lessMatch[1]), exclusiveMax: true, isRange: true };
+        }
+
+        // Range: "20 - 29", "18-24", "2 to 5 years"
+        const rangeMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)/i);
+        if (rangeMatch) {
+            const a = parseFloat(rangeMatch[1]);
+            const b = parseFloat(rangeMatch[2]);
+            return { min: Math.min(a, b), max: Math.max(a, b), exclusiveMax: false, isRange: true };
+        }
+
+        // Open upper bound: "20+", "5+ years", ">= 5", "over 18", "at least 2"
+        const plusMatch = text.match(/(?:(?:>=|over|at\s*least|more\s*than)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*\+)/i);
+        if (plusMatch) {
+            const num = parseFloat(plusMatch[1] || plusMatch[2]);
+            return { min: num, max: Infinity, exclusiveMax: false, isRange: true };
+        }
+
+        // Standalone single number: "20"
+        const singleMatch = text.match(/^(\d+(?:\.\d+)?)\b/);
+        if (singleMatch && !/\d\s*(?:-|–|—|to|\+)/.test(text)) {
+            const n = parseFloat(singleMatch[1]);
+            return { min: n, max: n, exclusiveMax: false, isRange: false };
+        }
+
+        return null;
+    }
+
+    /**
+     * Match a numeric candidate value against bracket/interval option labels (e.g. 22 -> "20 - 29")
+     */
+    matchNumericBracket(options = [], numericValue) {
+        const val = typeof numericValue === 'number' ? numericValue : parseFloat(String(numericValue || '').trim());
+        if (!Number.isFinite(val) || !Array.isArray(options) || options.length === 0) return null;
+
+        let exactDiscrete = null;
+        const matchingRanges = [];
+
+        for (const opt of options) {
+            const label = String(typeof opt === 'string' ? opt : (opt?.label || opt?.value || '')).trim();
+            const valStr = typeof opt === 'string' ? opt : (opt?.value || opt?.label || label);
+            if (!label) continue;
+
+            const parsed = this.parseNumericRange(label);
+            if (!parsed) continue;
+
+            if (!parsed.isRange) {
+                if (val === parsed.min && !exactDiscrete) {
+                    exactDiscrete = valStr;
+                }
+            } else {
+                const upperOk = parsed.exclusiveMax ? (val < parsed.max) : (val <= parsed.max);
+                if (val >= parsed.min && upperOk) {
+                    const span = Number.isFinite(parsed.max) && Number.isFinite(parsed.min) ? (parsed.max - parsed.min) : Infinity;
+                    matchingRanges.push({ valStr, span });
+                }
+            }
+        }
+
+        if (exactDiscrete !== null) return exactDiscrete;
+        if (matchingRanges.length > 0) {
+            matchingRanges.sort((a, b) => a.span - b.span);
+            return matchingRanges[0].valStr;
+        }
+        return null;
     }
 
     /**
@@ -1179,7 +1302,21 @@ Exact replacement value:`;
             return false;
         }
 
-        // 5. Location / Present Location strict guard: reject > 60 chars or sentence-ending punctuation
+        // 5. Country & Location strict guards
+        const isCountryCodeQ = intent === 'country_code' || /\b(country\s*code|dial(?:ing)?\s*code|phone\s*prefix|isd\s*code|calling\s*code)\b/i.test(label);
+        const isCountryField = !isCountryCodeQ && (
+            intent === 'country' ||
+            (/\b(country|nationality|country\s*of\s*residence)\b/i.test(label) && !/\b(phone|mobile|tel|contact\s*number|code|dial|prefix|isd|calling)\b/i.test(label))
+        );
+        if (isCountryField) {
+            if (/^\s*\+/.test(str) || /\d/.test(str) || !/[a-zA-Z]{2,}/.test(str)) {
+                return false;
+            }
+            if (str.length > 60 || /[.!?]\s/.test(str) || /with a proven track record|i bring rigorous|i am excited to apply|specializing in/i.test(str)) {
+                return false;
+            }
+        }
+
         const isLocationField = ['present_location', 'current_location', 'location', 'city', 'state', 'country', 'address', 'preferred_location'].includes(intent) ||
             /\b(present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|address)\b/i.test(label);
         if (isLocationField) {
@@ -1316,15 +1453,21 @@ Exact replacement value:`;
         if (!q) return null;
         const p = this.profile || {};
 
-        // 1. Tool / technology binary verification (never triggers on open-ended "How/Why/Describe" questions)
+        // 1. Tool / technology / certification binary verification (never triggers on open-ended "How/Why/Describe" questions)
+        const certQMatch = !/^\s*(?:how|why|describe|explain|tell)\b/i.test(q) &&
+            q.match(/(?:do\s+you\s+(?:hold|have|possess)\s+(?:an?\s+)?|are\s+you\s+(?:a\s+)?certified\s+(?:in|on|with)?\s*)([a-z0-9+#.\-/\s]{2,45}?(?:certification|certificate|license|certified)[a-z0-9+#.\-/\s]{0,20}|[a-z0-9+#.\-/\s]{2,30}?\s+(?:certification|certificate|license))/i);
         const toolQMatch = !/^\s*(?:how|why|describe|explain|tell)\b/i.test(q) &&
-            q.match(/(?:have\s+you\s+(?:ever\s+)?used|experience\s+(?:with|in|using)|familiar(?:ity)?\s+with|worked\s+with|proficient\s+(?:in|with)|do\s+you\s+know|have\s+you\s+worked\s+on)\s+([a-z0-9+#.\-/\s]{2,35}?)(?:\?|$|,|\bor\b|\band\b)/i);
+            (q.match(/(?:have\s+you\s+(?:ever\s+)?used|experience\s+(?:with|in|using)|familiar(?:ity)?\s+with|worked\s+with|proficient\s+(?:in|with)|do\s+you\s+know|have\s+you\s+worked\s+on)\s+([a-z0-9+#.\-/\s]{2,35}?)(?:\?|$|,|\bor\b|\band\b)/i) ||
+             q.match(/do\s+you\s+have\s+([a-z0-9+#.\-/\s]{2,25}?)\s+experience\b/i) ||
+             certQMatch);
         if (toolQMatch && toolQMatch[1]) {
             const targetTool = toolQMatch[1].trim().toLowerCase();
             if (targetTool.length >= 2) {
                 const corpus = [
                     p.skills || '',
+                    p.certifications || '',
                     Array.isArray(this.resumeData?.skills) ? this.resumeData.skills.join(' ') : '',
+                    Array.isArray(this.resumeData?.certifications) ? this.resumeData.certifications.join(' ') : '',
                     this.resumeText || '',
                     ...(Array.isArray(this.resumeData?.experience)
                         ? this.resumeData.experience.map(e => `${e?.title || ''} ${(e?.bullets || []).join(' ')}`)
@@ -1592,9 +1735,11 @@ Candidate Profile & Resume Evidence:
         }
         const isNonPersonNameQ = /\b(college|university|school|institution|company|employer|organization|org|project|manager|referrer|reference|user|file|first|last|middle|nick|preferred)\b/i.test(lowerQ);
 
+        const isExplicitCountryOnly = /\bcountry\b/i.test(lowerQ) && !/\b(code|dial|prefix|isd|calling|phone|mobile|tel)\b/i.test(lowerQ);
         const semanticMap = [
-            { keys: ['phone'], synonyms: ['phone', 'mobile', 'cell', 'contact number', 'telephone', 'whatsapp'] },
-            { keys: ['country_code'], synonyms: ['country code', 'dial code', 'calling code', 'phone prefix', 'isd code'] },
+            { keys: ['country'], synonyms: ['country of residence', 'your country', 'residing country', 'current country', 'country', 'nationality'] },
+            ...(!isExplicitCountryOnly ? [{ keys: ['country_code'], synonyms: ['country code', 'dial code', 'calling code', 'phone prefix', 'isd code'] }] : []),
+            ...(!isExplicitCountryOnly ? [{ keys: ['phone'], synonyms: ['phone', 'mobile', 'cell', 'contact number', 'telephone', 'whatsapp'] }] : []),
             { keys: ['email'], synonyms: ['email', 'email address'] },
             { keys: ['university'], synonyms: ['university', 'college', 'school', 'alma mater', 'institution'] },
             { keys: ['current_company'], synonyms: ['current company', 'current employer', 'present company'] },
@@ -1827,9 +1972,19 @@ Candidate Knowledge Base:
             return p.full_name || (p.first_name && p.last_name ? `${p.first_name} ${p.last_name}` : null);
         }
 
-        // --- 2. Contact: Email, Phone, Country Code ---
+        // --- 2. Contact & Country Isolation ---
         if (intent === 'email' || /e-?mail/i.test(cleanLabel) || /e-?mail/i.test(placeholder) || inputType === 'email') {
             return p.email || (this.resumeText.match(/[\w.-]+@[\w.-]+\.[a-zA-Z]{2,}/)?.[0] || null);
+        }
+
+        // Strict Country guard BEFORE phone / country_code so "Country" never receives a phone number or dial code
+        if (
+            intent === 'country' ||
+            (/\bcountry(?:\s*[\/\-]?\s*region)?\b|\bnationality\b/i.test(cleanLabel) &&
+             !/\b(code|dial(?:ing)?|prefix|isd|calling|phone|mobile|tel)\b/i.test(cleanLabel) &&
+             inputType !== 'tel')
+        ) {
+            return p.country || null;
         }
 
         // Country code / Dialing code
@@ -1844,14 +1999,14 @@ Candidate Knowledge Base:
             return this.getCountryCode(withPlus);
         }
 
-        // Main Phone Number (Clean 10-digit phone if separate country code or short format)
+        // Main Phone Number (never match explicit Country fields)
         if (
             intent === 'phone' ||
-            /phone|mobile|cell|contact|telephone|tel\b|phno|whatsapp/i.test(cleanLabel) ||
-            /phone|mobile|cell|contact/i.test(placeholder) ||
+            (/phone|mobile|cell|contact\s*(?:number|phone|no|tel)|telephone|tel\b|phno|whatsapp/i.test(cleanLabel) && !/\bcountry\b/i.test(cleanLabel)) ||
+            /phone|mobile|cell|contact\s*(?:number|phone)/i.test(placeholder) ||
             inputType === 'tel' ||
-            /phone|mobile|contact/i.test(nameAttr) ||
-            /phone|mobile|contact/i.test(idAttr)
+            (/phone|mobile|tel\b/i.test(nameAttr) && !/\bcountry\b/i.test(nameAttr)) ||
+            (/phone|mobile|tel\b/i.test(idAttr) && !/\bcountry\b/i.test(idAttr))
         ) {
             let ph = p.phone || (this.resumeText.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/)?.[0] || null);
             if (ph && (fieldData.maxLength === 10 || /10\s*digit/i.test(placeholder) || /10\s*digit/i.test(cleanLabel))) {
@@ -1951,11 +2106,58 @@ Candidate Knowledge Base:
             return normUrl(p.portfolio || p.linkedin || p.github || p.resume_url) || null;
         }
 
-        // --- 5. Gender ---
+        // --- 5. Strict Demographics (use ONLY verified/confirmed values; return null when missing so required asks user & optional skips) ---
         const isExplicitlyGenderLabel = /\bgender\b|\bsex\b/i.test(cleanLabel);
         const isConflictingNoun = /\b(social|network|link|url|location|city|company|title|experience|salary|other\s+(?:social|link|profile|info|detail))\b/i.test(cleanLabel);
         if (isExplicitlyGenderLabel || (intent === 'gender' && !isConflictingNoun)) {
+            if (p.user_confirmed === false || p.gender_user_confirmed === false) return null;
             return p.gender || null;
+        }
+
+        // Age / Age Range (supports numeric interval matching e.g. age 22 -> "20 - 29")
+        if ((intent === 'age' || /\bage\s*(?:range|bracket|group)?\b|\byour\s*age\b|\bhow\s*old\b/i.test(cleanLabel)) && !/18\s*years|legal\s*age|at\s*least\s*18|over\s*18/i.test(cleanLabel)) {
+            if (p.user_confirmed === false || p.age_user_confirmed === false) return null;
+            const candAge = this.getCandidateAge();
+            if (candAge !== null && Array.isArray(fieldData.options) && fieldData.options.length > 0) {
+                const bracket = this.matchNumericBracket(fieldData.options, candAge);
+                if (bracket !== null) return bracket;
+            }
+            if (p.age_range) return p.age_range;
+            return candAge !== null ? String(candAge) : null;
+        }
+
+        if (intent === 'ethnicity' || /\brace\b|\bethnic(?:ity)?\b/i.test(cleanLabel)) {
+            if (p.user_confirmed === false || p.ethnicity_user_confirmed === false) return null;
+            return p.race_ethnicity || p.ethnicity || null;
+        }
+        if (intent === 'veteran_status' || /\bveteran\b/i.test(cleanLabel)) {
+            if (p.user_confirmed === false || p.veteran_user_confirmed === false) return null;
+            return p.veteran_status || null;
+        }
+        if (intent === 'disability' || /\bdisabilit(?:y|ies)\b/i.test(cleanLabel)) {
+            if (p.user_confirmed === false || p.disability_user_confirmed === false) return null;
+            return p.disability_status || null;
+        }
+
+        // Consent / Privacy / Diversity Disclosure Checkboxes ("I agree", "I confirm")
+        if (
+            fieldData.fieldKind === 'checkbox_single' ||
+            fieldData.type === 'checkbox' ||
+            /\b(?:i\s*agree|privacy\s*(?:policy|notice|statement)|diversity\s*(?:statement|disclosure)|consent|acknowledge)\b/i.test(cleanLabel)
+        ) {
+            const autoAck = Boolean(
+                p.auto_acknowledge_privacy === true ||
+                p.autoAcknowledgePrivacy === true ||
+                p.auto_acknowledge_disclosures === true ||
+                fieldData.context?.autoAcknowledgePrivacy === true ||
+                this.settings?.autoAcknowledgeDisclosures === true
+            );
+            const isDisclosureContext = /\b(i\s*agree|agree|consent|acknowledge|confirm|privacy|diversity|policy|statement|terms)\b/i.test(
+                `${cleanLabel} ${fieldData.checkboxLabel || ''} ${fieldData.disclosureText || ''}`
+            );
+            if (isDisclosureContext) {
+                return autoAck ? 'Yes' : null;
+            }
         }
 
         // --- 6. Earliest Start Date & Notice Period Reasoning ---
@@ -2043,7 +2245,12 @@ Candidate Knowledge Base:
         }
         if (fieldData.type !== 'textarea' && !/describe|explain|tell\s*(?:us|me)/i.test(cleanLabel)) {
             if (/\b(?:years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*experience|experience\s+in\s+years|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing|working|using)|yoe|overall\s*experience)\b/i.test(cleanLabel)) {
-                return this.extractExperienceNumber(cleanLabel);
+                const yoe = this.extractExperienceNumber(cleanLabel);
+                if (yoe !== null && Array.isArray(fieldData.options) && fieldData.options.length > 0) {
+                    const bracket = this.matchNumericBracket(fieldData.options, yoe);
+                    if (bracket !== null) return bracket;
+                }
+                return yoe;
             }
         }
         if (/notice\s*period|availability|how\s*soon|joining\s*time/i.test(cleanLabel)) {
@@ -2154,21 +2361,42 @@ Candidate Knowledge Base:
         const label = (fieldData.label || fieldData.name || '').toLowerCase();
         const p = this.profile;
 
-        // 1. Check direct profile value match against option labels/values
+        // 1. Check direct profile value match against option labels/values (with normalization & abbreviation expansion)
         const profileVal = this.getDeterministicValue(label, fieldData.semanticIntent?.intent, Object.assign({}, fieldData, { context }));
         if (profileVal !== null && profileVal !== undefined && String(profileVal).trim() !== '') {
             const pStr = String(profileVal).toLowerCase().trim();
+            const expandNorm = (s) => String(s || '').toLowerCase()
+                .replace(/\s*\([^)]*\)\s*/g, ' ')
+                .replace(/\bb\.?\s*tech\b/g, 'bachelor of technology')
+                .replace(/\bm\.?\s*tech\b/g, 'master of technology')
+                .replace(/\bu\.?s\.?a?\.?\b|\bunited states of america\b/g, 'united states')
+                .replace(/\bu\.?k\.?\b|\bgreat britain\b/g, 'united kingdom')
+                .replace(/\bi\s+agree\b|\bi\s+confirm\b/g, 'yes')
+                .replace(/\bman\b/g, 'male')
+                .replace(/\bwoman\b/g, 'female')
+                .replace(/\s+/g, ' ').trim();
+            const pNorm = expandNorm(pStr);
+
+            // Try numeric interval / bracket match (e.g. age 22 -> "20 - 29", YOE 2 -> "2-3 years")
+            const numericProfileVal = Number(pStr);
+            if (Number.isFinite(numericProfileVal)) {
+                const bracketMatch = this.matchNumericBracket(options, numericProfileVal);
+                if (bracketMatch !== null) return bracketMatch;
+            }
+
             // Try exact match first
             let directOpt = options.find(o => {
-                const optText = (typeof o === 'string' ? o : (o.label || o.value || '')).toLowerCase().trim();
-                return optText === pStr;
+                const raw = (typeof o === 'string' ? o : (o.label || o.value || '')).toLowerCase().trim();
+                const norm = expandNorm(raw);
+                return raw === pStr || norm === pNorm;
             });
-            // Try word boundary / substring match next (avoiding 'male' inside 'female' or 'man' inside 'woman')
+            // Try word boundary / normalized substring match next (avoiding 'male' inside 'female' or 'man' inside 'woman')
             if (!directOpt && !/^(male|man|m|fe)$/i.test(pStr)) {
                 directOpt = options.find(o => {
-                    const optText = (typeof o === 'string' ? o : (o.label || o.value || '')).toLowerCase().trim();
-                    const words = optText.split(/[\s,()\/_-]+/);
-                    return words.includes(pStr) || (pStr.length > 4 && optText.includes(pStr));
+                    const raw = (typeof o === 'string' ? o : (o.label || o.value || '')).toLowerCase().trim();
+                    const norm = expandNorm(raw);
+                    const words = norm.split(/[\s,()\/_-]+/);
+                    return words.includes(pNorm) || (pNorm.length > 3 && (norm.startsWith(pNorm) || norm.includes(pNorm)));
                 });
             }
             if (directOpt) return typeof directOpt === 'string' ? directOpt : (directOpt.value || directOpt.label);
@@ -2275,11 +2503,7 @@ Candidate Knowledge Base:
             if (opt) return typeof opt === 'string' ? opt : (opt.value || opt.label);
         }
 
-        // 7. Demographics Decline Option (Fallback ONLY if gender not matched)
-        if (/race|ethnic|disability|veteran/i.test(label) || (/\bgender\b/i.test(label) && !p.gender)) {
-            const declineOpt = options.find(o => /decline|prefer\s*not|choose\s*not|do\s*not\s*wish/i.test(String(o.label || o.value || o).trim()));
-            if (declineOpt) return typeof declineOpt === 'string' ? declineOpt : (declineOpt.value || declineOpt.label);
-        }
+        // 7. Strict Demographics: NEVER blindly guess 'Decline to self-identify' when missing; return null so required asks user
 
         // 8. Check AI Memory for this question
         const memAnswer = this.findInMemory(label);
@@ -2532,7 +2756,7 @@ Reasoning Rules:
             }
         } else if (/\bstate\b|province|region/i.test(q)) {
             updates.state = normAns;
-        } else if (/\bcountry\b/i.test(q)) {
+        } else if (/\bcountry\b/i.test(q) && !/\b(code|dial(?:ing)?|prefix|isd|calling)\b/i.test(q)) {
             updates.country = normAns;
         } else if (/zip|postal\s*code|pin\s*code/i.test(q)) {
             updates.zip = normAns;
@@ -2618,6 +2842,13 @@ Reasoning Rules:
         // 8. Demographics & EEO
         if (/gender/i.test(q)) {
             updates.gender = normAns;
+        } else if (/\bage\s*(?:range|bracket|group)?\b|\byour\s*age\b/i.test(q) && !/18\s*years|legal\s*age/i.test(q)) {
+            if (/^\d{1,3}$/.test(normAns)) {
+                updates.age = normAns;
+            } else {
+                updates.age_range = normAns;
+                updates.ageRange = normAns;
+            }
         } else if (/race|ethnicity/i.test(q)) {
             updates.race_ethnicity = normAns;
             updates.ethnicity = normAns;
@@ -2702,6 +2933,10 @@ Reasoning Rules:
         if (options && options.userConfirmed) {
             if (updates.country) updates.country_user_confirmed = true;
             if (updates.gender) updates.gender_user_confirmed = true;
+            if (updates.age || updates.age_range) updates.age_user_confirmed = true;
+            if (updates.race_ethnicity || updates.ethnicity) updates.ethnicity_user_confirmed = true;
+            if (updates.veteran_status) updates.veteran_user_confirmed = true;
+            if (updates.disability_status) updates.disability_user_confirmed = true;
             if (Object.keys(updates).length > 0) updates.user_confirmed = true;
         }
         if (Object.keys(updates).length > 0) {

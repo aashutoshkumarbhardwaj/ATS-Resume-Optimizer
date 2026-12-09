@@ -50,15 +50,20 @@ class ApplicationUnderstandingEngine {
     async detectAllFields() {
         const fields = [];
         const selectors = [
-            // Standard HTML inputs
-            'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
-            'textarea',
-            'select',
+            // Standard HTML inputs (exclude hidden and aria-hidden accessibility inputs)
+            'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([aria-hidden="true"])',
+            'textarea:not([aria-hidden="true"])',
+            'select:not([aria-hidden="true"])',
             // Contenteditable & ARIA controls
             '[contenteditable="true"]',
             '[role="textbox"]',
             '[role="combobox"]',
             '[role="listbox"]',
+            '[role="radio"]',
+            '[role="checkbox"]',
+            '[role="switch"]',
+            '.yes-no-group button',
+            '[role="radiogroup"] button',
             '[aria-haspopup="listbox"]',
             // Explicit custom dropdown trigger controls
             '[data-automation-id="selectOption"]',
@@ -72,20 +77,28 @@ class ApplicationUnderstandingEngine {
         const scrollY = (typeof window !== 'undefined' ? window.scrollY : 0);
         const scrollX = (typeof window !== 'undefined' ? window.scrollX : 0);
 
-        // Helper to determine true visual coordinate even if element is inside an iframe
+        // Helper to determine true visual coordinate even if element is inside an iframe or hidden behind a styled <label>
         const getTrueVisualCoords = (el) => {
             if (!el) return { top: 0, left: 0 };
-            const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { top: 0, left: 0 };
+            let target = el;
+            let rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { top: 0, left: 0, width: 0, height: 0 };
+            if ((el.type === 'radio' || el.type === 'checkbox') && (!rect || rect.width === 0 || rect.height === 0)) {
+                const clickTarget = this.getChoiceClickTarget(el);
+                if (clickTarget && clickTarget.getBoundingClientRect) {
+                    target = clickTarget;
+                    rect = clickTarget.getBoundingClientRect();
+                }
+            }
             let top = (rect.top || 0) + scrollY;
             let left = (rect.left || 0) + scrollX;
             try {
-                const win = el.ownerDocument ? el.ownerDocument.defaultView : null;
+                const win = target.ownerDocument ? target.ownerDocument.defaultView : null;
                 if (win && win !== window && win.frameElement && win.frameElement.getBoundingClientRect) {
                     const fRect = win.frameElement.getBoundingClientRect();
                     top += (fRect.top || 0);
                     left += (fRect.left || 0);
                 }
-            } catch (e) {}
+            } catch (e) { }
             return { top, left };
         };
 
@@ -104,9 +117,12 @@ class ApplicationUnderstandingEngine {
         });
 
         for (const element of rawElements) {
-            // Guard: Ignore container elements that already encapsulate a child input/select/textarea
+            if (!element || element.type === 'hidden' || (element.getAttribute && String(element.getAttribute('type') || '').toLowerCase() === 'hidden')) {
+                continue;
+            }
+            // Guard: Ignore container elements that already encapsulate a visible child input/select/textarea
             if (['DIV', 'SECTION', 'FIELDSET', 'UL', 'LI', 'SPAN'].includes(element.tagName)) {
-                if (element.querySelector && element.querySelector('input, select, textarea, [contenteditable="true"]')) {
+                if (element.querySelector && element.querySelector('input:not([type="hidden"]):not([aria-hidden="true"]), select:not([aria-hidden="true"]), textarea:not([aria-hidden="true"]), [contenteditable="true"]')) {
                     continue;
                 }
             }
@@ -171,17 +187,19 @@ class ApplicationUnderstandingEngine {
      * Extract comprehensive data from a single field
      */
     async extractFieldData(element) {
+        const type = this.detectFieldType(element);
+        let label = this.extractLabel(element);
         const fieldData = {
             element,
             id: element.id || this.generateFieldId(element),
-            type: this.detectFieldType(element),
-            label: this.extractLabel(element),
+            type,
+            label,
             placeholder: element.placeholder || '',
             name: element.name || '',
             required: this.isRequired(element),
             value: this.getCurrentValue(element),
             section: this.detectSection(element),
-            ariaLabel: element.getAttribute('aria-label') || '',
+            ariaLabel: element.getAttribute ? (element.getAttribute('aria-label') || '') : '',
             options: [],
             metadata: {}
         };
@@ -189,12 +207,31 @@ class ApplicationUnderstandingEngine {
         // Extract options for select/radio/checkbox fields
         if (['select', 'radio', 'checkbox', 'custom-select'].includes(fieldData.type)) {
             fieldData.options = await this.extractOptions(element, fieldData.type);
+            if (fieldData.type === 'radio') {
+                const optTexts = fieldData.options.map(o => String(o.label || o.value || '').trim().toLowerCase());
+                fieldData.fieldKind = (optTexts.length === 2 && optTexts.includes('yes') && optTexts.includes('no')) ? 'yes_no' : 'radio_group';
+            } else if (fieldData.type === 'checkbox') {
+                const container = this.closestCrossingShadow(element, 'fieldset, [role="group"], [role="checkboxgroup"], .checkbox-group');
+                const siblingCheckboxes = container && typeof container.querySelectorAll === 'function'
+                    ? container.querySelectorAll('input[type="checkbox"], [role="checkbox"]')
+                    : [];
+                if (siblingCheckboxes && siblingCheckboxes.length > 1) {
+                    fieldData.fieldKind = 'checkbox_group';
+                } else {
+                    fieldData.fieldKind = 'checkbox_single';
+                    fieldData.checkboxLabel = this.extractOptionLabel(element) || label;
+                    fieldData.disclosureText = this.extractDisclosureText(element);
+                    if (fieldData.disclosureText && /^(?:i\s*agree|agree|accept|yes|confirm|acknowledge)$/i.test(String(fieldData.checkboxLabel || '').trim())) {
+                        fieldData.questionLabel = `${fieldData.checkboxLabel} — ${fieldData.disclosureText.slice(0, 140)}`;
+                    }
+                }
+            }
         }
 
         // Extract additional metadata
         fieldData.metadata = {
             xpath: this.getXPath(element),
-            classList: Array.from(element.classList),
+            classList: element.classList ? Array.from(element.classList) : [],
             dataAttributes: this.getDataAttributes(element),
             validationRules: this.extractValidationRules(element)
         };
@@ -203,11 +240,58 @@ class ApplicationUnderstandingEngine {
     }
 
     /**
+     * Detect whether an element is a searchable combobox / custom autocomplete dropdown
+     */
+    isSearchableCombobox(element) {
+        if (!element || element.tagName !== 'INPUT') return false;
+        const type = String(element.type || 'text').toLowerCase();
+        if (['hidden', 'radio', 'checkbox', 'file', 'submit', 'button', 'reset', 'password'].includes(type)) {
+            return false;
+        }
+        const getAttr = (k) => (typeof element.getAttribute === 'function' ? element.getAttribute(k) : null);
+        const role = String(getAttr('role') || '').toLowerCase();
+        const ariaAuto = getAttr('aria-autocomplete');
+        const ariaPopup = String(getAttr('aria-haspopup') || '').toLowerCase();
+        const ariaExpanded = getAttr('aria-expanded');
+
+        if (role === 'combobox' || (ariaAuto && ariaAuto !== 'none') || ariaPopup === 'listbox' || ariaExpanded !== null) {
+            return true;
+        }
+        if (typeof element.closest === 'function') {
+            const wrapper = element.closest('.select__control, .select__input-container, .select2-container, [data-combobox], [role="combobox"]');
+            if (wrapper) {
+                const wCls = typeof wrapper.className === 'string' ? wrapper.className.toLowerCase() : '';
+                const wRole = String(wrapper.getAttribute?.('role') || '').toLowerCase();
+                const wCombo = wrapper.getAttribute?.('data-combobox');
+                if (wRole === 'combobox' || (wCombo !== null && wCombo !== undefined) || /select__control|select__input-container|select2-container/.test(wCls)) {
+                    return true;
+                }
+            }
+        }
+        const parent = element.parentElement;
+        if (parent && typeof parent.querySelector === 'function') {
+            const indicator = parent.querySelector('.select__dropdown-indicator, .select__clear-indicator, .select2-selection__arrow, [role="listbox"], button[aria-label*="clear" i], button[aria-label*="toggle" i], button[aria-label*="open" i]');
+            if (indicator) {
+                const iCls = typeof indicator.className === 'string' ? indicator.className.toLowerCase() : '';
+                const iRole = String(indicator.getAttribute?.('role') || '').toLowerCase();
+                const iAria = String(indicator.getAttribute?.('aria-label') || '').toLowerCase();
+                if (iRole === 'listbox' || /select__dropdown-indicator|select__clear-indicator|select2-selection__arrow/.test(iCls) || /clear|toggle|open/.test(iAria)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Detect field type (including custom component types)
      */
     detectFieldType(element) {
         // Standard HTML types
         if (element.tagName === 'INPUT') {
+            if (this.isSearchableCombobox(element)) {
+                return 'custom-select';
+            }
             return element.type || 'text';
         }
         if (element.tagName === 'TEXTAREA') {
@@ -218,10 +302,19 @@ class ApplicationUnderstandingEngine {
         }
 
         // Custom select & dropdown components (React Select, MUI, Ant Design, MS Forms, Google Forms)
-        const classList = Array.from(element.classList).join(' ').toLowerCase();
-        const role = element.getAttribute('role');
-        const hasPopup = element.getAttribute('aria-haspopup');
+        const classList = element.classList ? Array.from(element.classList).join(' ').toLowerCase() : '';
+        const role = element.getAttribute ? (element.getAttribute('role') || '').toLowerCase() : '';
+        const hasPopup = element.getAttribute ? element.getAttribute('aria-haspopup') : '';
 
+        if (role === 'radio' || element.tagName === 'SPL-RADIO') {
+            return 'radio';
+        }
+        if (element.tagName === 'BUTTON' && element.closest && element.closest('[role="radiogroup"], .yes-no-group')) {
+            return 'radio';
+        }
+        if (role === 'checkbox' || role === 'switch' || element.tagName === 'SPL-CHECKBOX') {
+            return 'checkbox';
+        }
         if (role === 'combobox' || role === 'listbox' || hasPopup === 'listbox' || classList.includes('select') || classList.includes('dropdown')) {
             return 'custom-select';
         }
@@ -266,7 +359,7 @@ class ApplicationUnderstandingEngine {
             if (typeof cur.matches === 'function') {
                 try {
                     if (cur.matches(selector)) return cur;
-                } catch (e) {}
+                } catch (e) { }
             }
             cur = this.getParentCrossingShadow(cur);
         }
@@ -452,21 +545,31 @@ class ApplicationUnderstandingEngine {
             const searchRoot = (root && typeof root.querySelector === 'function') ? root : document;
             const labelEl = searchRoot.querySelector(`label[for="${CSS.escape(input.id)}"]`);
             if (labelEl) {
-                const clone = labelEl.cloneNode(true);
-                const reqs = clone.querySelectorAll('.asterisk, .required, [title="required"]');
-                reqs.forEach(r => r.remove());
-                const text = clone.textContent.trim();
+                let text = '';
+                if (typeof labelEl.cloneNode === 'function') {
+                    const clone = labelEl.cloneNode(true);
+                    const reqs = typeof clone.querySelectorAll === 'function' ? clone.querySelectorAll('.asterisk, .required, [title="required"]') : [];
+                    reqs.forEach(r => r.remove());
+                    text = (clone.textContent || '').trim();
+                } else {
+                    text = (labelEl.textContent || '').trim();
+                }
                 if (text && text.length < 100 && !this.isGenericLabel(text)) return text;
             }
         }
 
         // 3. Immediate parent or enclosing <label>
-        const parentLabel = input.closest('label');
+        const parentLabel = typeof input.closest === 'function' ? input.closest('label') : null;
         if (parentLabel) {
-            const clone = parentLabel.cloneNode(true);
-            const nestedInput = clone.querySelector('input');
-            if (nestedInput) nestedInput.remove();
-            const text = clone.textContent.trim();
+            let text = '';
+            if (typeof parentLabel.cloneNode === 'function') {
+                const clone = parentLabel.cloneNode(true);
+                const nestedInput = typeof clone.querySelector === 'function' ? clone.querySelector('input') : null;
+                if (nestedInput) nestedInput.remove();
+                text = (clone.textContent || '').trim();
+            } else {
+                text = (parentLabel.textContent || '').trim();
+            }
             if (text && text.length < 100 && !this.isGenericLabel(text)) return text;
         }
 
@@ -502,6 +605,177 @@ class ApplicationUnderstandingEngine {
     }
 
     /**
+     * Resolve the interactive visible click target for a radio/checkbox (associated <label>, wrapper, or element itself)
+     */
+    getChoiceClickTarget(element) {
+        if (!element) return null;
+        const root = typeof element.getRootNode === 'function' ? element.getRootNode() : null;
+        if (element.id) {
+            const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(element.id) : element.id;
+            const searchRoot = (root && typeof root.querySelector === 'function') ? root : (typeof document !== 'undefined' ? document : null);
+            const forLbl = searchRoot?.querySelector?.(`label[for="${escId}"]`) || (typeof document !== 'undefined' ? document.querySelector?.(`label[for="${escId}"]`) : null);
+            if (forLbl) return forLbl;
+        }
+        if (typeof this.closestCrossingShadow === 'function') {
+            const wrapLbl = this.closestCrossingShadow(element, 'label, .c-radio, .radio-label, .form-check, .checkbox-wrapper, spl-radio, spl-checkbox');
+            if (wrapLbl) return wrapLbl;
+        }
+        if (typeof element.closest === 'function') {
+            const wrapLbl = element.closest('label');
+            if (wrapLbl) return wrapLbl;
+        }
+        const parent = element.parentElement;
+        if (parent && typeof parent.querySelector === 'function') {
+            const adjLbl = parent.querySelector('label, .c-radio__label, .radio-label, .custom-control-label, span');
+            if (adjLbl && adjLbl !== element && !adjLbl.contains?.(element)) return adjLbl;
+        }
+        return element;
+    }
+
+    /**
+     * Extract immediately preceding privacy/diversity disclosure paragraph for standalone checkboxes
+     */
+    extractDisclosureText(element) {
+        if (!element) return '';
+        const chunks = [];
+        let prev = element.previousElementSibling;
+        if (!prev && element.parentElement) {
+            prev = element.parentElement.previousElementSibling;
+        }
+        if (!prev && typeof this.closestCrossingShadow === 'function') {
+            const container = this.closestCrossingShadow(element, '.form-group, .field, [role="listitem"], .disclosure, .privacy-statement, section');
+            if (container && typeof container.querySelectorAll === 'function') {
+                const paras = Array.from(container.querySelectorAll('p, .disclosure, .policy-text, .statement, [class*="privacy" i], [class*="disclaimer" i]') || []);
+                for (const pEl of paras) {
+                    if (pEl !== element && !pEl.contains?.(element)) {
+                        const txt = this.cleanText(pEl.textContent || pEl.innerText || '');
+                        if (txt.length > 20) chunks.push(txt);
+                    }
+                }
+            }
+            if (chunks.length === 0 && container?.previousElementSibling) {
+                prev = container.previousElementSibling;
+            }
+        }
+        if (chunks.length === 0 && prev && (!prev.querySelector || !prev.querySelector('input, select, textarea'))) {
+            const txt = this.cleanText(prev.textContent || prev.innerText || '');
+            if (txt.length > 15) chunks.push(txt);
+        }
+        return chunks.join(' ').trim().slice(0, 600);
+    }
+
+    /**
+     * Bundle radio buttons, checkboxes, ARIA switches, and Yes/No button groups into clean choice group descriptors
+     */
+    extractChoiceGroups(root = typeof document !== 'undefined' ? document : null) {
+        if (!root) return [];
+        const selector = 'input[type="radio"]:not([aria-hidden="true"]), input[type="checkbox"]:not([aria-hidden="true"]), [role="radio"], [role="checkbox"], [role="switch"], [role="radiogroup"] button, .yes-no-group button, spl-radio';
+        const candidates = this.collectElementsDeep(root, selector);
+        const groups = [];
+
+        const getGroupContainerAndKey = (el, idx) => {
+            const isRadio = el.type === 'radio' || el.getAttribute?.('role') === 'radio' || el.tagName === 'SPL-RADIO' ||
+                (el.tagName === 'BUTTON' && el.closest?.('[role="radiogroup"], .yes-no-group'));
+            const questionCard = this.closestCrossingShadow(el, '[data-automation-id="questionItem"], .office-form-question, [role="listitem"], .form-group, .field');
+            if (isRadio && el.name) {
+                return { key: `radio_name:${el.name}`, container: this.closestCrossingShadow(el, 'fieldset, [role="radiogroup"], spl-radio-group, .form-group, .field, [role="listitem"]') || el.parentElement, isRadio: true };
+            }
+            const radioWrap = this.closestCrossingShadow(el, '[role="radiogroup"], .yes-no-group, spl-radio-group, fieldset');
+            if (isRadio && radioWrap) {
+                return { key: radioWrap, container: radioWrap, isRadio: true };
+            }
+            if (isRadio && questionCard) {
+                return { key: questionCard, container: questionCard, isRadio: true };
+            }
+            const cbGroup = !isRadio ? this.closestCrossingShadow(el, '[role="checkboxgroup"], [role="group"], fieldset') : null;
+            if (cbGroup) {
+                return { key: cbGroup, container: cbGroup, isRadio: false };
+            }
+            return { key: `single:${idx}`, container: questionCard || el.parentElement, isRadio: false };
+        };
+
+        const groupBuckets = new Map();
+        candidates.forEach((el, idx) => {
+            if (!el || !this.isVisible(el) || !this.isJobApplicationField(el)) return;
+            const { key, container, isRadio } = getGroupContainerAndKey(el, idx);
+            if (!groupBuckets.has(key)) {
+                groupBuckets.set(key, { container, isRadio, elements: [] });
+            }
+            const bucket = groupBuckets.get(key);
+            if (!bucket.elements.includes(el)) bucket.elements.push(el);
+        });
+
+        let gCounter = 0;
+        for (const [, bucket] of groupBuckets.entries()) {
+            const els = bucket.elements;
+            if (els.length === 0) continue;
+            gCounter++;
+            const primary = els[0];
+            const container = bucket.container;
+
+            let questionLabel = '';
+            if (container && typeof container.querySelector === 'function') {
+                const heading = container.querySelector('legend, [role="heading"], h1, h2, h3, h4, [data-automation-id="questionTitle"], .fb-dash-form-element__label, [class*="question" i], [class*="title" i]');
+                if (heading && !els.some(e => e === heading || heading.contains?.(e))) {
+                    questionLabel = this.stripQuestionNoise(heading.textContent || heading.innerText || '');
+                }
+            }
+            if (!questionLabel && container?.getAttribute?.('aria-label')) {
+                questionLabel = this.stripQuestionNoise(container.getAttribute('aria-label'));
+            }
+            if (!questionLabel) {
+                questionLabel = this.extractLabel(primary) || this.extractOptionLabel(primary);
+            }
+
+            const options = els.map((inputEl) => {
+                const clickTargetEl = this.getChoiceClickTarget(inputEl) || inputEl;
+                const optLabel = this.cleanText(this.extractOptionLabel(inputEl) || clickTargetEl?.textContent || inputEl.value || '');
+                const optValue = inputEl.getAttribute?.('data-value') || inputEl.value || optLabel;
+                const checked = Boolean(inputEl.checked || inputEl.getAttribute?.('aria-checked') === 'true' || clickTargetEl?.getAttribute?.('aria-checked') === 'true');
+                return {
+                    value: optValue,
+                    label: optLabel,
+                    inputEl,
+                    clickTargetEl,
+                    checked
+                };
+            });
+
+            let fieldKind = 'checkbox_single';
+            let disclosureText = '';
+            if (bucket.isRadio) {
+                const lowerLabels = options.map(o => o.label.toLowerCase());
+                fieldKind = (options.length === 2 && lowerLabels.includes('yes') && lowerLabels.includes('no')) ? 'yes_no' : 'radio_group';
+            } else if (els.length > 1) {
+                fieldKind = 'checkbox_group';
+            } else {
+                fieldKind = 'checkbox_single';
+                disclosureText = this.extractDisclosureText(primary);
+                if (disclosureText && /^(?:i\s*agree|agree|accept|yes|confirm|acknowledge)$/i.test(questionLabel.trim())) {
+                    questionLabel = `${questionLabel} — ${disclosureText.slice(0, 140)}`;
+                }
+            }
+
+            const required = els.some(e => this.isRequired(e)) ||
+                Boolean(container && (container.getAttribute?.('aria-required') === 'true' || /\*|\brequired\b/i.test(questionLabel)));
+
+            groups.push({
+                agentId: `group_${gCounter}`,
+                fieldKind,
+                questionLabel,
+                required,
+                element: primary,
+                groupEl: container || primary.parentElement,
+                disclosureText,
+                type: bucket.isRadio ? 'radio' : 'checkbox',
+                options
+            });
+        }
+
+        return groups;
+    }
+
+    /**
      * Extract options from select/radio/checkbox fields
      */
     async extractOptions(element, fieldType) {
@@ -520,23 +794,27 @@ class ApplicationUnderstandingEngine {
                 }
             }
         } else if (fieldType === 'radio' || fieldType === 'checkbox') {
-            // Radio/checkbox group (supports native inputs, ARIA role="radio", and Shadow DOM spl-radio)
+            // Radio/checkbox group (supports native inputs, ARIA role="radio"/"switch", buttons, and Shadow DOM spl-radio)
             const name = element.name;
             let group = [];
             if (name) {
                 group = Array.from(document.querySelectorAll(`input[name="${name}"]`));
             }
-            if (group.length === 0) {
-                const container = this.closestCrossingShadow(element, 'fieldset, [role="radiogroup"], spl-radio-group, [role="listitem"], .form-group, .field');
+            if (group.length <= 1) {
+                const container = this.closestCrossingShadow(element, 'fieldset, [role="radiogroup"], .yes-no-group, spl-radio-group, [role="checkboxgroup"], [role="group"], [role="listitem"], .form-group, .field');
                 if (container) {
-                    group = this.collectElementsDeep(container, 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], spl-radio');
+                    group = this.collectElementsDeep(container, 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="switch"], [role="radiogroup"] button, .yes-no-group button, spl-radio');
                 }
             }
+            if (group.length === 0) group = [element];
             for (const input of group) {
                 const optLabel = this.extractOptionLabel(input) || input.value || '';
+                const clickTargetEl = this.getChoiceClickTarget(input) || input;
                 options.push({
                     value: (input.getAttribute && input.getAttribute('data-value')) || input.value || optLabel,
                     label: this.cleanText(optLabel),
+                    inputEl: input,
+                    clickTargetEl,
                     checked: !!(input.checked || (input.getAttribute && input.getAttribute('aria-checked') === 'true'))
                 });
             }
@@ -553,41 +831,65 @@ class ApplicationUnderstandingEngine {
      */
     async extractCustomSelectOptions(element) {
         const options = [];
+        const optionSelectors = [
+            '[role="option"]',
+            '.select__option',
+            '.select2-results__option',
+            '.MuiAutocomplete-option',
+            '[data-radix-collection-item]',
+            '[class*="option"]',
+            '[class*="Option"]',
+            '[class*="menu"] li',
+            '[class*="Menu"] li',
+            '.ant-select-item',
+            '.MuiMenuItem-root',
+            '[data-value]'
+        ];
 
-        // Click to open dropdown and wait for options to appear
-        try {
-            element.click();
-            await this.wait(300);
-
-            // Look for option lists
-            const optionSelectors = [
-                '[role="option"]',
-                '[class*="option"]',
-                '[class*="Option"]',
-                '[class*="menu"] li',
-                '[class*="Menu"] li',
-                '.ant-select-item',
-                '.MuiMenuItem-root',
-                '[data-value]'
-            ];
-
+        const readOptionsFromRoot = (root) => {
+            if (!root || typeof root.querySelectorAll !== 'function') return false;
             for (const selector of optionSelectors) {
-                const optionElements = document.querySelectorAll(selector);
-                if (optionElements.length > 0) {
+                const optionElements = root.querySelectorAll(selector);
+                if (optionElements && optionElements.length > 0) {
                     for (const opt of optionElements) {
-                        const value = opt.getAttribute('data-value') || opt.textContent;
+                        const value = opt.getAttribute?.('data-value') || opt.textContent;
                         const label = this.cleanText(opt.textContent);
-                        if (label) {
+                        if (label && !/^(?:no\s+results|no\s+options|loading)/i.test(label)) {
                             options.push({ value, label, selected: false });
                         }
                     }
-                    break;
+                    if (options.length > 0) return true;
                 }
             }
+            return false;
+        };
+
+        // 0. Check ARIA linked container (aria-controls / aria-owns) or local wrapper without toggling the popup
+        const controlsId = element.getAttribute?.('aria-controls') || element.getAttribute?.('aria-owns');
+        if (controlsId && typeof document !== 'undefined') {
+            const linked = document.getElementById?.(controlsId);
+            if (readOptionsFromRoot(linked)) return options;
+        }
+        const localWrapper = element.closest?.('.select__control, .select2-container, [data-combobox]')?.parentElement || element.parentElement;
+        if (readOptionsFromRoot(localWrapper)) return options;
+
+        // Avoid clicking searchable <input> comboboxes during passive form perception (options appear dynamically while typing)
+        if (this.isSearchableCombobox(element)) {
+            return options;
+        }
+
+        // Click to open non-searchable custom dropdown and wait for options to appear
+        try {
+            element.click?.();
+            await this.wait(180);
+
+            readOptionsFromRoot(typeof document !== 'undefined' ? document : null);
 
             // Close dropdown
-            document.body.click();
-            await this.wait(100);
+            if (typeof document !== 'undefined' && document.body) {
+                document.body.click?.();
+            }
+            await this.wait(80);
         } catch (error) {
             console.warn('[AUE] Could not extract custom select options:', error);
         }
@@ -595,6 +897,13 @@ class ApplicationUnderstandingEngine {
         return options;
     }
 
+
+    /**
+     * Convenience helper to classify semantic intent of a single field
+     */
+    classifyFieldIntent(field) {
+        return this.fieldClassifier ? this.fieldClassifier.classify(field) : { intent: 'unknown', confidence: 0 };
+    }
 
     /**
      * Classify semantic intent of fields
@@ -753,17 +1062,55 @@ class ApplicationUnderstandingEngine {
     }
 
     /**
-     * Check if element is visible
+     * Check if element is visible and not an internal/accessibility hidden input
      */
     isVisible(element) {
         if (!element) return false;
         try {
-            const rect = element.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-                const style = window.getComputedStyle(element);
-                return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+            if (element.type === 'hidden' || (typeof element.getAttribute === 'function' && String(element.getAttribute('type') || '').toLowerCase() === 'hidden')) {
+                return false;
             }
-            return false;
+            if (typeof element.getAttribute === 'function' && element.getAttribute('aria-hidden') === 'true') {
+                return false;
+            }
+            const hiddenParent = typeof element.closest === 'function' ? element.closest('[aria-hidden="true"]') : null;
+            if (hiddenParent && hiddenParent.getAttribute?.('aria-hidden') === 'true') {
+                return false;
+            }
+            const isNativeChoice = element.tagName === 'INPUT' && (element.type === 'radio' || element.type === 'checkbox');
+            if (typeof element.getBoundingClientRect === 'function') {
+                const rect = element.getBoundingClientRect();
+                if (!rect || rect.width === 0 || rect.height === 0) {
+                    if (isNativeChoice) {
+                        const clickTarget = this.getChoiceClickTarget(element);
+                        if (clickTarget && clickTarget !== element && typeof clickTarget.getBoundingClientRect === 'function') {
+                            const tRect = clickTarget.getBoundingClientRect();
+                            if (tRect && tRect.width > 0 && tRect.height > 0) {
+                                const cStyle = (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') ? window.getComputedStyle(clickTarget) : null;
+                                return !cStyle || (cStyle.display !== 'none' && cStyle.visibility !== 'hidden' && cStyle.opacity !== '0');
+                            }
+                        }
+                    }
+                    return false;
+                }
+            }
+            if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+                const style = window.getComputedStyle(element);
+                if (style) {
+                    if (style.display === 'none' || style.visibility === 'hidden') return false;
+                    if (style.opacity === '0') {
+                        if (isNativeChoice) {
+                            const clickTarget = this.getChoiceClickTarget(element);
+                            if (clickTarget && clickTarget !== element) {
+                                const cStyle = window.getComputedStyle(clickTarget);
+                                return !cStyle || (cStyle.display !== 'none' && cStyle.visibility !== 'hidden' && cStyle.opacity !== '0');
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+            return true;
         } catch (e) {
             return true;
         }
@@ -775,14 +1122,20 @@ class ApplicationUnderstandingEngine {
     isDuplicate(element, existingFields) {
         if (existingFields.some(f => f.element === element)) return true;
 
-        const isRadio = element.type === 'radio' || (element.getAttribute && element.getAttribute('role') === 'radio');
+        const isRadio = element.type === 'radio' ||
+            (element.getAttribute && element.getAttribute('role') === 'radio') ||
+            (element.tagName === 'BUTTON' && element.closest && element.closest('[role="radiogroup"], .yes-no-group'));
         if (isRadio) {
             if (element.name && existingFields.some(f => f.element && f.element.type === 'radio' && f.element.name === element.name)) {
                 return true;
             }
-            const groupContainer = this.closestCrossingShadow(element, '[role="radiogroup"], spl-radio-group, fieldset');
+            const groupContainer = this.closestCrossingShadow(element, '[role="radiogroup"], .yes-no-group, spl-radio-group, fieldset');
             if (groupContainer) {
-                return existingFields.some(f => f.element && (f.element.type === 'radio' || (f.element.getAttribute && f.element.getAttribute('role') === 'radio')) && this.closestCrossingShadow(f.element, '[role="radiogroup"], spl-radio-group, fieldset') === groupContainer);
+                return existingFields.some(f => f.element && (
+                    f.element.type === 'radio' ||
+                    (f.element.getAttribute && f.element.getAttribute('role') === 'radio') ||
+                    (f.element.tagName === 'BUTTON' && f.element.closest && f.element.closest('[role="radiogroup"], .yes-no-group'))
+                ) && this.closestCrossingShadow(f.element, '[role="radiogroup"], .yes-no-group, spl-radio-group, fieldset') === groupContainer);
             }
         }
         return false;
@@ -916,7 +1269,7 @@ class ApplicationUnderstandingEngine {
      */
     extractValidationRules(element) {
         const rules = {};
-        
+
         if (element.hasAttribute('minlength')) {
             rules.minLength = parseInt(element.getAttribute('minlength'));
         }
@@ -1101,7 +1454,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             full_name: {
                 patterns: [
                     'full name', 'full legal name', 'complete name', 'legal name',
@@ -1111,7 +1464,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             first_name: {
                 patterns: [
                     'first name', 'firstname', 'first', 'given name', 'forename',
@@ -1120,7 +1473,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             middle_name: {
                 patterns: [
                     'middle name', 'middlename', 'middle', 'middle initial', 'mi',
@@ -1128,7 +1481,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             last_name: {
                 patterns: [
                     'last name', 'lastname', 'surname', 'family name', 'last',
@@ -1137,7 +1490,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             country_code: {
                 patterns: [
                     'country code', 'dial code', 'dialing code', 'phone prefix',
@@ -1146,7 +1499,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             phone: {
                 patterns: [
                     'phone', 'phone number', 'mobile', 'mobile number', 'telephone',
@@ -1158,7 +1511,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             date_of_birth: {
                 patterns: [
                     'date of birth', 'dob', 'birth date', 'birthday', 'birthdate',
@@ -1167,14 +1520,15 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             age: {
                 patterns: [
-                    'age', 'your age', 'how old', 'years old', 'current age'
+                    'age', 'your age', 'how old', 'years old', 'current age',
+                    'age range', 'age bracket', 'age group', 'what is your age'
                 ],
                 confidence: 0.95
             },
-            
+
             // ==================== LOCATION ====================
             address: {
                 patterns: [
@@ -1186,7 +1540,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             address_line_2: {
                 patterns: [
                     'address line 2', 'address 2', 'apartment', 'apt', 'suite', 'unit',
@@ -1194,7 +1548,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             city: {
                 patterns: [
                     'city', 'town', 'municipality', 'urban area', 'your city',
@@ -1203,7 +1557,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             state: {
                 patterns: [
                     'state', 'province', 'region', 'state/province', 'state province',
@@ -1212,7 +1566,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             zip: {
                 patterns: [
                     'zip', 'zip code', 'postal', 'postal code', 'postcode', 'post code',
@@ -1220,15 +1574,16 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             country: {
                 patterns: [
                     'country', 'nation', 'country of residence', 'your country',
                     'country name', 'residing country', 'current country', 'nationality'
                 ],
+                exclude: ['code', 'dial', 'dialing', 'prefix', 'isd', 'calling', 'phone', 'mobile', 'tel'],
                 confidence: 0.95
             },
-            
+
             // ==================== PROFESSIONAL ====================
             current_company: {
                 patterns: [
@@ -1240,7 +1595,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             previous_company: {
                 patterns: [
                     'previous company', 'former company', 'last company', 'previous employer',
@@ -1257,7 +1612,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             current_title: {
                 patterns: [
                     'current title', 'job title', 'position', 'current position',
@@ -1268,7 +1623,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             linkedin: {
                 patterns: [
                     'linkedin', 'linkedin profile', 'linkedin url', 'linkedin link',
@@ -1278,7 +1633,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             github: {
                 patterns: [
                     'github', 'github profile', 'github url', 'github link',
@@ -1287,7 +1642,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             portfolio: {
                 patterns: [
                     'portfolio', 'portfolio url', 'portfolio link', 'portfolio website',
@@ -1297,7 +1652,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             twitter: {
                 patterns: [
                     'twitter', 'twitter handle', 'twitter profile', 'twitter username',
@@ -1305,7 +1660,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             stackoverflow: {
                 patterns: [
                     'stackoverflow', 'stack overflow', 'stackoverflow profile',
@@ -1314,7 +1669,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             behance: {
                 patterns: [
                     'behance', 'behance profile', 'behance url', 'behance link',
@@ -1322,7 +1677,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             dribbble: {
                 patterns: [
                     'dribbble', 'dribbble profile', 'dribbble url', 'dribbble link',
@@ -1341,7 +1696,7 @@ class FieldClassifier {
                 exclude: ['linkedin'],
                 confidence: 0.92
             },
-            
+
             // ==================== EXPERIENCE & SKILLS ====================
             years_of_experience: {
                 patterns: [
@@ -1353,7 +1708,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             relevant_experience: {
                 patterns: [
                     'relevant experience', 'related experience', 'experience in this field',
@@ -1361,7 +1716,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             skills: {
                 patterns: [
                     'skills', 'technical skills', 'skill set', 'skillset', 'competencies',
@@ -1372,7 +1727,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             certifications: {
                 patterns: [
                     'certifications', 'certificates', 'professional certifications',
@@ -1381,7 +1736,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             languages: {
                 patterns: [
                     'languages', 'language', 'language known', 'languages known',
@@ -1390,7 +1745,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             // ==================== COMPENSATION & AVAILABILITY ====================
             expected_salary: {
                 patterns: [
@@ -1405,7 +1760,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             current_salary: {
                 patterns: [
                     'current salary', 'current ctc', 'current compensation',
@@ -1414,7 +1769,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             notice_period: {
                 patterns: [
                     'notice period', 'notice', 'notice required', 'availability',
@@ -1434,7 +1789,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             // ==================== WORK PREFERENCES ====================
             work_authorization: {
                 patterns: [
@@ -1446,7 +1801,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             work_environment: {
                 patterns: [
                     'work environment', 'work type', 'work mode', 'working mode',
@@ -1457,7 +1812,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             preferred_location: {
                 patterns: [
                     'preferred location', 'desired location', 'location preference',
@@ -1467,7 +1822,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             employment_type: {
                 patterns: [
                     'employment type', 'job type', 'type of employment', 'contract type',
@@ -1476,7 +1831,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             // ==================== APPLICATION-SPECIFIC QUESTIONS ====================
             why_company: {
                 patterns: [
@@ -1487,7 +1842,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.80
             },
-            
+
             why_hire: {
                 patterns: [
                     'why should we hire you', 'why hire you', 'what makes you suitable',
@@ -1497,7 +1852,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.80
             },
-            
+
             cover_letter: {
                 patterns: [
                     'cover letter', 'letter', 'motivation letter', 'motivation',
@@ -1506,7 +1861,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             about_you: {
                 patterns: [
                     'about you', 'about yourself', 'tell us about yourself',
@@ -1517,7 +1872,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.80
             },
-            
+
             strengths: {
                 patterns: [
                     'strengths', 'your strengths', 'strong points', 'what are your strengths',
@@ -1525,7 +1880,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             weaknesses: {
                 patterns: [
                     'weaknesses', 'your weaknesses', 'weak points', 'what are your weaknesses',
@@ -1533,7 +1888,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             career_goals: {
                 patterns: [
                     'career goals', 'career objectives', 'future goals', 'professional goals',
@@ -1542,7 +1897,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             achievements: {
                 patterns: [
                     'achievements', 'accomplishments', 'major achievements', 'key achievements',
@@ -1551,7 +1906,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             projects: {
                 patterns: [
                     'projects', 'key projects', 'major projects', 'project experience',
@@ -1559,7 +1914,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             // ==================== REFERENCES ====================
             reference_name: {
                 patterns: [
@@ -1569,7 +1924,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             reference_email: {
                 patterns: [
                     'reference email', 'referee email', 'referral email',
@@ -1577,7 +1932,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             reference_phone: {
                 patterns: [
                     'reference phone', 'referee phone', 'reference contact',
@@ -1585,7 +1940,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             reference_company: {
                 patterns: [
                     'reference company', 'referee company', 'reference organization',
@@ -1593,7 +1948,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             reference_relationship: {
                 patterns: [
                     'reference relationship', 'relationship with reference',
@@ -1601,7 +1956,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             how_did_you_hear: {
                 patterns: [
                     'how did you hear', 'how did you find', 'where did you hear',
@@ -1610,7 +1965,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             // ==================== EDUCATION ====================
             education: {
                 patterns: [
@@ -1621,7 +1976,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             degree: {
                 patterns: [
                     'degree', 'degree type', 'degree name', 'what degree', 'bachelors',
@@ -1630,7 +1985,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             major: {
                 patterns: [
                     'major', 'field of study', 'specialization', 'specialisation',
@@ -1639,7 +1994,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             university: {
                 patterns: [
                     'university', 'college', 'school', 'institution', 'university name',
@@ -1648,7 +2003,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             graduation_year: {
                 patterns: [
                     'graduation year', 'graduated', 'year of graduation', 'completion year',
@@ -1657,7 +2012,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.85
             },
-            
+
             gpa: {
                 patterns: [
                     'gpa', 'grade point average', 'cgpa', 'percentage', 'marks',
@@ -1665,7 +2020,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             // ==================== LEGAL & COMPLIANCE ====================
             gender: {
                 patterns: [
@@ -1675,7 +2030,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             ethnicity: {
                 patterns: [
                     'ethnicity', 'race', 'ethnic background', 'racial background',
@@ -1683,7 +2038,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             veteran_status: {
                 patterns: [
                     'veteran', 'military', 'veteran status', 'military service',
@@ -1692,7 +2047,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             disability: {
                 patterns: [
                     'disability', 'disabled', 'disability status', 'accommodation',
@@ -1702,7 +2057,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.90
             },
-            
+
             criminal_record: {
                 patterns: [
                     'criminal record', 'conviction', 'convicted', 'criminal history',
@@ -1710,7 +2065,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             // ==================== DOCUMENTS ====================
             resume_upload: {
                 patterns: [
@@ -1721,7 +2076,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             cover_letter_upload: {
                 patterns: [
                     'cover letter upload', 'upload cover letter', 'attach cover letter',
@@ -1729,7 +2084,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             transcript: {
                 patterns: [
                     'transcript', 'academic transcript', 'transcripts', 'marksheet',
@@ -1737,7 +2092,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.95
             },
-            
+
             // ==================== ADDITIONAL ====================
             additional_info: {
                 patterns: [
@@ -1748,7 +2103,7 @@ class FieldClassifier {
                 ],
                 confidence: 0.75
             },
-            
+
             start_date_preference: {
                 patterns: [
                     'start date', 'joining date', 'available to start', 'can you start',
@@ -1764,8 +2119,17 @@ class FieldClassifier {
      * Classify a field's semantic intent
      */
     classify(field) {
-        const label = (field.label + ' ' + field.placeholder + ' ' + field.ariaLabel).toLowerCase();
-        
+        const rawLabelOnly = String(field.label || '').toLowerCase();
+        if (/\bcountry\b/i.test(rawLabelOnly) && !/\b(code|dial(?:ing)?|prefix|isd|calling|phone|mobile|tel|authorized|eligible|citizen)\b/i.test(rawLabelOnly)) {
+            return {
+                intent: 'country',
+                confidence: 0.95,
+                matchedPattern: 'country'
+            };
+        }
+
+        const label = ((field.label || '') + ' ' + (field.placeholder || '') + ' ' + (field.ariaLabel || '')).toLowerCase();
+
         let bestMatch = null;
         let bestConfidence = 0;
 
@@ -1776,7 +2140,7 @@ class FieldClassifier {
             for (const pattern of config.patterns) {
                 const rawConfidence = this.calculateSimilarity(label, pattern);
                 const score = rawConfidence * config.confidence;
-                
+
                 // Favor higher score or more specific (longer) pattern on ties
                 const isBetter = score > bestConfidence || (
                     Math.abs(score - bestConfidence) < 0.001 &&
@@ -1865,7 +2229,7 @@ class IntelligentOptionMatcher {
      */
     async findBestMatch(field, profile, context = {}) {
         const { options, semanticIntent } = field;
-        
+
         if (!options || options.length === 0) {
             return null;
         }
@@ -2008,16 +2372,16 @@ class IntelligentOptionMatcher {
      */
     findExactMatch(options, userValue) {
         const valueStr = String(userValue).toLowerCase().trim();
-        
+
         for (const option of options) {
             const optionValue = String(option.value).toLowerCase().trim();
             const optionLabel = String(option.label).toLowerCase().trim();
-            
+
             if (optionValue === valueStr || optionLabel === valueStr) {
                 return option;
             }
         }
-        
+
         return null;
     }
 
@@ -2031,7 +2395,7 @@ class IntelligentOptionMatcher {
 
         for (const option of options) {
             const optionLabel = String(option.label).toLowerCase().trim();
-            
+
             // Check if option contains user value
             if (optionLabel.includes(valueStr)) {
                 const score = valueStr.length / optionLabel.length;
@@ -2040,7 +2404,7 @@ class IntelligentOptionMatcher {
                     bestMatch = option;
                 }
             }
-            
+
             // Check if user value contains option
             if (valueStr.includes(optionLabel)) {
                 const score = optionLabel.length / valueStr.length;
@@ -2114,7 +2478,7 @@ class LearningEngine {
     async getPreviousChoice(field, userValue) {
         const data = await this.loadLearningData();
         const key = this.generateKey(field.label, field.semanticIntent.intent, userValue);
-        
+
         if (data[key]) {
             return {
                 option: data[key].option,
@@ -2122,7 +2486,7 @@ class LearningEngine {
                 uses: data[key].uses
             };
         }
-        
+
         return null;
     }
 
@@ -2132,7 +2496,7 @@ class LearningEngine {
     async saveChoice(field, userValue, selectedOption) {
         const data = await this.loadLearningData();
         const key = this.generateKey(field.label, field.semanticIntent.intent, userValue);
-        
+
         if (data[key]) {
             // Increment uses and adjust confidence
             data[key].uses++;
@@ -2149,7 +2513,7 @@ class LearningEngine {
                 timestamp: new Date().toISOString()
             };
         }
-        
+
         await this.saveLearningData(data);
     }
 
@@ -2159,12 +2523,12 @@ class LearningEngine {
     async recordCorrection(field, oldValue, newValue) {
         const data = await this.loadLearningData();
         const key = this.generateKey(field.label, field.semanticIntent.intent, oldValue);
-        
+
         // Lower confidence for old choice
         if (data[key]) {
             data[key].confidence = Math.max(0.3, data[key].confidence - 0.2);
         }
-        
+
         // Create new entry for corrected value
         await this.saveChoice(field, oldValue, newValue);
     }

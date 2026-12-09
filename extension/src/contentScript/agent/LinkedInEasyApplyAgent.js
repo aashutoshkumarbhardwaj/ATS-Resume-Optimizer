@@ -15,6 +15,8 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         this.maxApplications = 15;
         this.unfollowCompany = true;
         this.autoSubmit = true;
+        this.behaviorSimulator = orchestrator?.behaviorSimulator || null;
+        this.abortSignal = null;
     }
 
     static isLinkedInJobsPage() {
@@ -25,7 +27,13 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
     }
 
     async humanDelay(minMs = 350, maxMs = 700) {
+        if (this.abortSignal?.aborted) {
+            throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        }
         const ms = Math.floor(minMs + Math.random() * Math.max(0, maxMs - minMs));
+        if (this.behaviorSimulator && typeof this.behaviorSimulator.abortableSleep === 'function') {
+            return this.behaviorSimulator.abortableSleep(ms, this.abortSignal);
+        }
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
@@ -40,7 +48,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                     statusText
                 });
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     async recordJobToKanban(company, jobTitle, url, status = 'applied') {
@@ -52,7 +60,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 const safeCompany = company || 'LinkedIn Company';
                 const safeTitle = jobTitle || 'Software Professional';
 
-                const existingIdx = list.findIndex(a => 
+                const existingIdx = list.findIndex(a =>
                     (a.url && safeUrl && a.url.split('?')[0] === safeUrl.split('?')[0]) ||
                     (a.company?.toLowerCase() === safeCompany.toLowerCase() && a.jobTitle?.toLowerCase() === safeTitle.toLowerCase())
                 );
@@ -97,7 +105,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                         if (all[i].shadowRoot) walk(all[i].shadowRoot);
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
         };
         walk(root);
         return results;
@@ -262,9 +270,9 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         if (!el) return;
         const proto = el.__proto__ || (typeof window !== 'undefined' && window.HTMLInputElement?.prototype) || {};
         const valueSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set ||
-                            (typeof window !== 'undefined' && window.HTMLInputElement && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set) ||
-                            (typeof window !== 'undefined' && window.HTMLTextAreaElement && Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set) ||
-                            (typeof window !== 'undefined' && window.HTMLSelectElement && Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set);
+            (typeof window !== 'undefined' && window.HTMLInputElement && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set) ||
+            (typeof window !== 'undefined' && window.HTMLTextAreaElement && Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set) ||
+            (typeof window !== 'undefined' && window.HTMLSelectElement && Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set);
         if (valueSetter) {
             valueSetter.call(el, val);
         } else {
@@ -274,7 +282,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             try {
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
-            } catch (e) {}
+            } catch (e) { }
         }
     }
 
@@ -587,7 +595,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             await this.orchestrator.trustedClick(el);
             this.setNativeValue(el, cleanCorrected);
             if (typeof el.dispatchEvent === 'function') {
-                try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) {}
+                try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) { }
             }
             if (brain && brain.answerCache) {
                 const key = (brain.cleanQuestionLabel ? brain.cleanQuestionLabel(label) : label).toLowerCase().trim();
@@ -607,18 +615,21 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         const brain = orch.brain;
         const cursor = orch.cursor;
 
-        // 1. Radio Groups (Yes/No, Screening Questions)
-        const radioGroups = Array.from(modal.querySelectorAll('fieldset, [role="radiogroup"], .fb-dash-form-element[data-test-form-builder-radios]'));
+        // 1. Radio Groups & Custom ARIA Radiogroups (Yes/No, Screening, Demographic Questions)
+        const radioGroups = Array.from(modal.querySelectorAll('fieldset, [role="radiogroup"], .yes-no-group, .fb-dash-form-element[data-test-form-builder-radios]'));
         for (const group of radioGroups) {
             if (!orch.isRunning) return;
-            const radios = Array.from(group.querySelectorAll('input[type="radio"]'));
+            const radios = Array.from(group.querySelectorAll('input[type="radio"], [role="radio"], .yes-no-group button'));
             if (radios.length === 0) continue;
-            if (!isRepair && radios.some((r) => r.checked)) continue;
-            if (isRepair && radios.some((r) => r.checked) && !group.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error]')) continue;
+            const isRadioChecked = (r) => Boolean(r.checked || r.getAttribute?.('aria-checked') === 'true' || r.getAttribute?.('aria-pressed') === 'true');
+            if (!isRepair && radios.some(isRadioChecked)) continue;
+            if (isRepair && radios.some(isRadioChecked) && !group.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error]')) continue;
 
             const legend = group.querySelector('legend, span[data-test-form-element-label], .fb-dash-form-element__label, label');
             const question = (legend?.textContent || legend?.innerText || group.getAttribute('aria-label') || '').trim();
             const options = radios.map((r) => {
+                const aria = r.getAttribute?.('aria-label') || r.getAttribute?.('label');
+                if (aria) return aria.trim();
                 const escaped = r.id && (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(r.id) : r.id;
                 const lbl = escaped ? group.querySelector(`label[for="${escaped}"]`) : null;
                 const fallbackLbl = lbl || r.closest('label') || r.parentElement;
@@ -655,28 +666,70 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             }
 
             if (chosenValue) {
-                const targetVal = chosenValue.toLowerCase();
-                const matchIdx = radios.findIndex((r, idx) => {
-                    const optTxt = (options[idx] || '').toLowerCase();
-                    return optTxt === targetVal || optTxt.startsWith(targetVal) || targetVal.startsWith(optTxt);
-                });
-                if (matchIdx < 0) continue;
-                const chosenRadio = radios[matchIdx];
-                const escapedRadioId = chosenRadio.id && (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(chosenRadio.id) : chosenRadio.id;
-                const clickTarget = (escapedRadioId && group.querySelector(`label[for="${escapedRadioId}"]`)) || chosenRadio.closest('label') || chosenRadio;
+                if (typeof orch.selectChoiceOption === 'function') {
+                    await orch.selectChoiceOption(
+                        {
+                            label: question,
+                            questionLabel: question,
+                            type: 'radio',
+                            required: isRequiredGroup,
+                            element: radios[0],
+                            options: radios.map((r, idx) => ({
+                                value: r.value || options[idx] || '',
+                                label: options[idx] || r.value || '',
+                                inputEl: r,
+                                clickTargetEl: (typeof orch.getChoiceClickTarget === 'function' ? orch.getChoiceClickTarget(r) : null) || r
+                            }))
+                        },
+                        chosenValue,
+                        { isRequiredField: isRequiredGroup }
+                    );
+                } else {
+                    const targetVal = chosenValue.toLowerCase();
+                    const matchIdx = radios.findIndex((r, idx) => {
+                        const optTxt = (options[idx] || '').toLowerCase();
+                        return optTxt === targetVal || optTxt.startsWith(targetVal) || targetVal.startsWith(optTxt);
+                    });
+                    if (matchIdx < 0) continue;
+                    const chosenRadio = radios[matchIdx];
+                    const escapedRadioId = chosenRadio.id && (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(chosenRadio.id) : chosenRadio.id;
+                    const clickTarget = (escapedRadioId && group.querySelector(`label[for="${escapedRadioId}"]`)) || chosenRadio.closest('label') || chosenRadio;
 
-                if (cursor) await cursor.moveTo(clickTarget);
-                await orch.trustedClick(clickTarget);
-                chosenRadio.checked = true;
-                chosenRadio.dispatchEvent(new Event('input', { bubbles: true }));
-                chosenRadio.dispatchEvent(new Event('change', { bubbles: true }));
-                if (typeof chosenRadio.click === 'function') chosenRadio.click();
+                    if (cursor) await cursor.moveTo(clickTarget);
+                    await orch.trustedClick(clickTarget);
+                    chosenRadio.checked = true;
+                    chosenRadio.dispatchEvent(new Event('input', { bubbles: true }));
+                    chosenRadio.dispatchEvent(new Event('change', { bubbles: true }));
+                    if (typeof chosenRadio.click === 'function') chosenRadio.click();
+                }
                 await this.humanDelay(100, 200);
             }
         }
 
-        // 2. Text, Numeric, Textarea, Select Inputs
-        const inputs = Array.from(modal.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="file"]), select, textarea'));
+        // 2. Text, Numeric, Textarea, Select Inputs (keep 0x0 checkboxes whose <label> is visible, exclude other hidden/aria-hidden inputs)
+        const rawInputs = Array.from(modal.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="file"]):not([aria-hidden="true"]), select:not([aria-hidden="true"]), textarea:not([aria-hidden="true"])'));
+        const inputs = rawInputs.filter((el) => {
+            if (!el) return false;
+            if (el.type === 'hidden' || (typeof el.getAttribute === 'function' && (String(el.getAttribute('type') || '').toLowerCase() === 'hidden' || el.getAttribute('aria-hidden') === 'true'))) {
+                return false;
+            }
+            const hiddenParent = typeof el.closest === 'function' ? el.closest('[aria-hidden="true"]') : null;
+            if (hiddenParent && hiddenParent.getAttribute?.('aria-hidden') === 'true') return false;
+            if (typeof el.getBoundingClientRect === 'function') {
+                const r = el.getBoundingClientRect();
+                if (r && (r.width === 0 || r.height === 0)) {
+                    if (el.type === 'checkbox') {
+                        const lbl = (typeof orch.getChoiceClickTarget === 'function' ? orch.getChoiceClickTarget(el) : null);
+                        if (lbl && lbl !== el && typeof lbl.getBoundingClientRect === 'function') {
+                            const lr = lbl.getBoundingClientRect();
+                            if (lr && lr.width > 0 && lr.height > 0) return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+            return true;
+        });
         for (const el of inputs) {
             if (!orch.isRunning) return;
             const label = this.extractModalFieldLabel(el, modal);
@@ -711,12 +764,15 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
 
             const constraints = this.extractFieldConstraints(el, modal);
 
-            // Numeric Experience & Salary Screening Questions (evidence-only: never fabricate '2')
+            const isCountryField = /\bcountry\b/i.test(label) && !/\b(code|dial|prefix|isd|phone|mobile|tel)\b/i.test(label);
+
+            // Numeric Experience & Salary Screening Questions (evidence-only: never fabricate '2'; never run on Country fields)
             if (
-                /\b(?:how\s*many\s*(?:years|months)|years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*years|how\s*long\s*(?:have\s*you\s*been|did\s*you)|years?\s*(?:coding|programming|developing)|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|package|pay))\b/i.test(label) ||
-                constraints.pattern === '[0-9]*' ||
-                el.type === 'number' ||
-                constraints.isNumeric
+                !isCountryField && (
+                    /\b(?:how\s*many\s*(?:years|months)|years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*years|how\s*long\s*(?:have\s*you\s*been|did\s*you)|years?\s*(?:coding|programming|developing)|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|package|pay))\b/i.test(label) ||
+                    constraints.pattern === '[0-9]*' ||
+                    el.type === 'number' ||
+                    constraints.isNumeric)
             ) {
                 const numericVal = brain && typeof brain.deriveNumericOrShortFallback === 'function'
                     ? brain.deriveNumericOrShortFallback(label, '', { ...constraints, forceNumeric: true, element: el })
@@ -726,7 +782,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                     await orch.trustedClick(el);
                     this.setNativeValue(el, numericVal);
                     if (typeof el.dispatchEvent === 'function') {
-                        try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) {}
+                        try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) { }
                     }
                     await this.humanDelay(60, 120);
                     // Bidirectional check: if integer was rejected by this field -> immediately replace with concise text!
@@ -778,9 +834,12 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                     val = brain.deriveNumericOrShortFallback(label, '', { ...constraints, forceNumeric: true, element: el });
                 }
                 if ((val === null || val === undefined || String(val).trim() === '') && isReqField && cursor && typeof cursor.askUser === 'function') {
+                    const askChips = options.length > 0
+                        ? options.slice(0, 8)
+                        : (isCountryField ? ['India', 'United States', 'United Kingdom', 'Canada', 'Germany', 'Australia'] : []);
                     const userChoice = await cursor.askUser(
                         label ? `${label.replace(/[\*:]+/g, '').trim()} (*)` : 'Required Field (*)',
-                        options.slice(0, 8)
+                        askChips
                     );
                     if (userChoice && String(userChoice).trim() !== '') {
                         val = String(userChoice).trim();
@@ -798,10 +857,15 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
 
             if (el.tagName === 'SELECT') {
                 const matchOpt = Array.from(el.options).find((o) => (o.text || '').trim().toLowerCase() === val.toLowerCase()) ||
-                                 Array.from(el.options).find((o) => (o.text || '').trim().toLowerCase().includes(val.toLowerCase()));
+                    Array.from(el.options).find((o) => (o.text || '').trim().toLowerCase().includes(val.toLowerCase()));
                 if (matchOpt) {
                     el.value = matchOpt.value;
                     el.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            } else if (typeof orch.isSearchableCombobox === 'function' && orch.isSearchableCombobox(el) && typeof orch.fillSearchableCombobox === 'function') {
+                const comboOk = await orch.fillSearchableCombobox(el, val, { label, options, required: isReqField, type: 'custom-select' }, isReqField);
+                if (comboOk && brain && typeof brain.saveToMemory === 'function') {
+                    brain.saveToMemory(label, el.value || val, { element: el });
                 }
             } else {
                 await orch.trustedClick(el);
@@ -811,7 +875,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                     this.setNativeValue(el, val);
                 }
                 if (typeof el.dispatchEvent === 'function') {
-                    try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) {}
+                    try { el.dispatchEvent(new Event('blur', { bubbles: true })); } catch (e) { }
                 }
                 if (typeof orch.ensureDropdownSelectionAndDismiss === 'function') {
                     await orch.ensureDropdownSelectionAndDismiss(el, val, label);
@@ -836,7 +900,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             if (typeof modal.querySelectorAll === 'function') {
                 buttons = Array.from(modal.querySelectorAll('button'));
             }
-        } catch (e) {}
+        } catch (e) { }
         if (buttons.length === 0) {
             buttons = this.queryAllDeep('button, a[role="button"]', modal);
         }
@@ -854,7 +918,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
 
     async dismissModal(modal) {
         const dismissBtn = modal?.querySelector('button[aria-label="Dismiss"], button.artdeco-modal__dismiss') ||
-                           this.queryAllDeep('button[aria-label="Dismiss"]')[0];
+            this.queryAllDeep('button[aria-label="Dismiss"]')[0];
         if (dismissBtn) {
             await this.orchestrator.trustedClick(dismissBtn);
             await this.humanDelay(300, 500);
@@ -932,7 +996,11 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             if (orch.cursor) await orch.cursor.moveTo(nextOrReviewBtn);
             await orch.trustedClick(nextOrReviewBtn);
             if (typeof nextOrReviewBtn.click === 'function') nextOrReviewBtn.click();
-            await this.humanDelay(400, 700);
+            if (this.behaviorSimulator && typeof this.behaviorSimulator.interStepDelay === 'function') {
+                await this.behaviorSimulator.interStepDelay(this.abortSignal);
+            } else {
+                await this.humanDelay(400, 700);
+            }
 
             // Validation Error Recovery Check (up to 2 automatic numeric/constraint repair passes)
             let hasError = activeModal.querySelector('.artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element--error');

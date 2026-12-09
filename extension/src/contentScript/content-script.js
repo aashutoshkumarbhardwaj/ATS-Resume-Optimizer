@@ -266,10 +266,35 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             return false;
         }
         sendResponse({ success: true, job: detectedJob });
-    } else if (request.type === 'START_LINKEDIN_AUTO_APPLY') {
+    } else if (request.type === 'START_LINKEDIN_QUEUE' || request.type === 'START_LINKEDIN_AUTO_APPLY') {
         if (window !== window.top) return false;
-        console.log('[Content] 💼 Launching LinkedIn Easy Apply Autopilot...');
+        console.log('[Content] 💼 Launching LinkedIn Easy Apply Auto-Queue...');
         try {
+            const RunnerClass = (typeof window !== 'undefined' && window.LinkedInJobQueueRunner) || (typeof LinkedInJobQueueRunner !== 'undefined' ? LinkedInJobQueueRunner : null);
+            if (RunnerClass) {
+                if (window.__linkedInJobQueueRunnerInstance) {
+                    try { window.__linkedInJobQueueRunnerInstance.stop(); } catch (e) {}
+                }
+                const runner = new RunnerClass();
+                window.__linkedInJobQueueRunnerInstance = runner;
+                const queueOpts = Object.assign(
+                    {},
+                    request.settings || {},
+                    {
+                        profile: request.profile,
+                        maxApplicationsPerSession: request.settings?.maxApplicationsPerSession ?? request.maxApplications ?? 15,
+                        autoSubmit: request.settings?.autoSubmit ?? (request.autoSubmit !== false),
+                        unfollowCompany: request.settings?.unfollowCompany ?? (request.unfollowCompany !== false),
+                        navigateToFilteredUrl: Boolean(request.navigateToFilteredUrl)
+                    }
+                );
+                runner.run(queueOpts).then(result => {
+                    sendResponse({ success: true, result });
+                }).catch(err => {
+                    sendResponse({ success: false, error: err.message });
+                });
+                return true;
+            }
             const OrchestratorClass = (typeof window !== 'undefined' && window.AutonomousAgentOrchestrator) || (typeof AutonomousAgentOrchestrator !== 'undefined' ? AutonomousAgentOrchestrator : null);
             if (!OrchestratorClass) {
                 throw new Error('AutonomousAgentOrchestrator not loaded. Please refresh the LinkedIn page.');
@@ -291,6 +316,36 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         } catch (e) {
             sendResponse({ success: false, error: e.message });
         }
+    } else if (request.type === 'PAUSE_LINKEDIN_QUEUE') {
+        if (window.__linkedInJobQueueRunnerInstance) {
+            window.__linkedInJobQueueRunnerInstance.pause();
+        }
+        sendResponse({ success: true });
+        return true;
+    } else if (request.type === 'RESUME_LINKEDIN_QUEUE') {
+        if (window.__linkedInJobQueueRunnerInstance) {
+            window.__linkedInJobQueueRunnerInstance.resume();
+        }
+        sendResponse({ success: true });
+        return true;
+    } else if (request.type === 'STOP_LINKEDIN_QUEUE') {
+        if (window.__linkedInJobQueueRunnerInstance) {
+            window.__linkedInJobQueueRunnerInstance.stop();
+        }
+        sendResponse({ success: true });
+        return true;
+    } else if (request.type === 'APPLY_LINKEDIN_FILTERS') {
+        const RunnerClass = (typeof window !== 'undefined' && window.LinkedInJobQueueRunner) || (typeof LinkedInJobQueueRunner !== 'undefined' ? LinkedInJobQueueRunner : null);
+        if (RunnerClass && typeof window !== 'undefined' && window.location) {
+            const targetUrl = RunnerClass.buildSearchUrl(window.location.href, request.settings || {});
+            sendResponse({ success: true, url: targetUrl });
+            if (window.location.href !== targetUrl) {
+                window.location.href = targetUrl;
+            }
+        } else {
+            sendResponse({ success: false, error: 'LinkedInJobQueueRunner unavailable' });
+        }
+        return true;
     } else if (request.type === 'RUN_AUTONOMOUS_AGENT' || request.action === 'RUN_AUTONOMOUS_AGENT') {
         // If in an iframe, do not run or respond unless this frame contains interactive form fields
         if (window !== window.top) {
@@ -341,6 +396,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     } else if (request.type === 'AGENT_SESSION_STOP') {
         console.log('[Content] ⏹ Received AGENT_SESSION_STOP signal...');
+        if (window.__linkedInJobQueueRunnerInstance) {
+            try { window.__linkedInJobQueueRunnerInstance.stop(); } catch (e) {}
+        }
         if (window.__unifiedAutofillButtonInstance) {
             window.__unifiedAutofillButtonInstance.setRunningState(false);
         }

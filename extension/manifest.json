@@ -74,7 +74,9 @@
         "src/contentScript/agent/workflow/ATSWorkflowAdapters.js",
         "src/contentScript/agent/workflow/WorkflowStateMachine.js",
         "src/contentScript/agent/workflow/WorkflowRecorder.js",
+        "src/contentScript/agent/HumanBehaviorSimulator.js",
         "src/contentScript/agent/LinkedInEasyApplyAgent.js",
+        "src/contentScript/agent/LinkedInJobQueueRunner.js",
         "src/contentScript/agent/AutonomousAgentOrchestrator.js",
         "src/contentScript/content-script.js"
       ],

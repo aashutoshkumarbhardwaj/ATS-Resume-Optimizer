@@ -4540,6 +4540,9 @@ function initAgentTriggerHandlers() {
                 'src/contentScript/agent/FreeLLMClient.js',
                 'src/utils/smartAnswerEngine.js',
                 'src/contentScript/agent/PersonalAgentBrain.js',
+                'src/contentScript/agent/HumanBehaviorSimulator.js',
+                'src/contentScript/agent/LinkedInEasyApplyAgent.js',
+                'src/contentScript/agent/LinkedInJobQueueRunner.js',
                 'src/contentScript/agent/AutonomousAgentOrchestrator.js',
                 'src/contentScript/content-script.js'
             ];
@@ -4580,6 +4583,27 @@ function initAgentTriggerHandlers() {
     if (fastAutofillBtn) fastAutofillBtn.addEventListener('click', () => triggerAgent('simple'));
     if (autofillTabRunBtn) autofillTabRunBtn.addEventListener('click', () => triggerAgent('autonomous'));
     if (autofillTabInstantBtn) autofillTabInstantBtn.addEventListener('click', () => triggerAgent('simple'));
+    const popupAutoQueueBtn = document.getElementById('popupAutoQueueBtn');
+    if (popupAutoQueueBtn) {
+        popupAutoQueueBtn.addEventListener('click', () => {
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                const activeTab = tabs[0];
+                if (!activeTab || !activeTab.url?.includes('linkedin.com/jobs')) {
+                    updateStatus('⚠️ Open a LinkedIn Jobs page to run Auto-Apply Queue.', 'error');
+                    return;
+                }
+                chrome.storage.local.get(['linkedinQueueSettings', 'autofillProfile', 'user_profile', 'profile'], (data) => {
+                    const settings = data.linkedinQueueSettings || {};
+                    const profile = data.autofillProfile || data.user_profile || data.profile || {};
+                    updateStatus('▶ Launching LinkedIn Auto-Apply Queue...', 'info');
+                    chrome.tabs.sendMessage(activeTab.id, { type: 'START_LINKEDIN_QUEUE', profile, settings }, () => {
+                        updateStatus('✨ LinkedIn Auto-Apply Queue running!', 'success');
+                        setTimeout(() => window.close(), 1000);
+                    });
+                });
+            });
+        });
+    }
 }
 
 // Initialize Agent Trigger Handlers

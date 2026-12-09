@@ -348,6 +348,75 @@ window.UnifiedAutofillButton = class {
                     border-color: #D5D0C7;
                     transform: translateY(-1px);
                 }
+
+                .queue-btn {
+                    background: #0A66C2;
+                    color: #FFFFFF;
+                    box-shadow: 0 2px 8px rgba(10, 102, 194, 0.28);
+                }
+
+                .queue-btn:hover {
+                    background: #004182;
+                    transform: translateY(-1px);
+                }
+
+                .queue-ctrl-btn {
+                    background: #FAF9F5;
+                    color: #1F1E1D;
+                    border: 1px solid #D5D0C7;
+                    padding: 6px 10px;
+                    font-size: 11px;
+                }
+
+                .queue-ctrl-btn.is-stop {
+                    background: #DC2626;
+                    color: #FFFFFF;
+                    border-color: #DC2626;
+                }
+
+                .queue-filter-pill {
+                    background: #F5F2EB;
+                    color: #534741;
+                    border: 1px solid #E5E2DC;
+                    padding: 5px 9px;
+                    border-radius: 999px;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    white-space: nowrap;
+                }
+
+                .queue-status-pill {
+                    display: none;
+                    align-items: center;
+                    max-width: 240px;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                    background: #EDF4FC;
+                    color: #0A66C2;
+                    border: 1px solid rgba(10, 102, 194, 0.25);
+                    padding: 5px 10px;
+                    border-radius: 999px;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+
+                .queue-status-pill.is-visible {
+                    display: inline-flex;
+                }
+
+                .queue-status-pill.is-paused {
+                    background: #FEF3C7;
+                    color: #92400E;
+                    border-color: #F59E0B;
+                }
+
+                .queue-status-pill.is-alert {
+                    background: #FEE2E2;
+                    color: #991B1B;
+                    border-color: #EF4444;
+                }
                 
                 .autofill-btn:active {
                     transform: scale(0.97);
@@ -492,6 +561,14 @@ window.UnifiedAutofillButton = class {
                     <span class="btn-icon">⚡</span>
                     <span class="btn-text">Instant</span>
                 </button>
+                <button class="autofill-btn queue-btn" id="queue-apply-btn" title="Filter-Aware LinkedIn Easy Apply Auto-Queue">
+                    <span class="btn-icon">▶</span>
+                    <span class="btn-text">Auto-Apply Queue</span>
+                </button>
+                <button class="queue-filter-pill" id="queue-filter-toggle-btn" title="Toggle Page Filters vs Custom Filters">Filters: Page</button>
+                <span class="queue-status-pill" id="queue-status-pill">Queue: 0/15 applied</span>
+                <button class="autofill-btn queue-ctrl-btn" id="queue-pause-btn" style="display:none;" title="Pause / Resume Queue">⏸ Pause</button>
+                <button class="autofill-btn queue-ctrl-btn is-stop" id="queue-stop-btn" style="display:none;" title="Stop Auto-Apply Queue">⏹ Stop</button>
                 <button class="icon-ctrl-btn minimize-btn" title="Hide / Minimize to Sparkle">−</button>
                 <button class="icon-ctrl-btn close-btn" title="Dismiss">×</button>
                 <div class="toast-notification"></div>
@@ -548,6 +625,11 @@ window.UnifiedAutofillButton = class {
             // Get elements from shadow DOM
             const agentBtn = wrapper.querySelector('#run-agent-btn');
             const instantBtn = wrapper.querySelector('#instant-fill-btn');
+            const queueApplyBtn = wrapper.querySelector('#queue-apply-btn');
+            const queueFilterToggleBtn = wrapper.querySelector('#queue-filter-toggle-btn');
+            const queueStatusPill = wrapper.querySelector('#queue-status-pill');
+            const queuePauseBtn = wrapper.querySelector('#queue-pause-btn');
+            const queueStopBtn = wrapper.querySelector('#queue-stop-btn');
             const minimizeBtn = wrapper.querySelector('.minimize-btn');
             const closeBtn = wrapper.querySelector('.close-btn');
             const dragHandle = wrapper.querySelector('.drag-handle');
@@ -555,8 +637,34 @@ window.UnifiedAutofillButton = class {
 
             this.agentBtn = agentBtn;
             this.instantBtn = instantBtn;
+            this.queueApplyBtn = queueApplyBtn;
+            this.queueFilterToggleBtn = queueFilterToggleBtn;
+            this.queueStatusPill = queueStatusPill;
+            this.queuePauseBtn = queuePauseBtn;
+            this.queueStopBtn = queueStopBtn;
             this.toast = toast;
             this.wrapperEl = wrapper;
+            this.activeQueueRunner = null;
+
+            const isLinkedInJobs = typeof window !== 'undefined' && /linkedin\.com\/jobs/i.test(window.location?.href || '');
+            if (!isLinkedInJobs) {
+                if (queueApplyBtn) {
+                    queueApplyBtn.style.display = 'none';
+                    queueApplyBtn.dataset.hiddenOutsideLinkedIn = 'true';
+                }
+                if (queueFilterToggleBtn) {
+                    queueFilterToggleBtn.style.display = 'none';
+                    queueFilterToggleBtn.dataset.hiddenOutsideLinkedIn = 'true';
+                }
+            }
+            if (queueFilterToggleBtn && typeof chrome !== 'undefined' && chrome.storage?.local) {
+                try {
+                    chrome.storage.local.get(['linkedinQueueSettings'], (res) => {
+                        const src = res?.linkedinQueueSettings?.filterSource === 'custom' ? 'Custom' : 'Page';
+                        queueFilterToggleBtn.textContent = `Filters: ${src}`;
+                    });
+                } catch (e) {}
+            }
 
             // Smooth Dragging (works on drag handle, pill background, and minimized pill)
             let isDragging = false;
@@ -617,6 +725,40 @@ window.UnifiedAutofillButton = class {
                 if (didMove) return;
                 this.performAutofill(toast, instantBtn, wrapper, 'simple');
             });
+            if (queueFilterToggleBtn) {
+                queueFilterToggleBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    if (didMove) return;
+                    const currentlyCustom = /Custom/i.test(queueFilterToggleBtn.textContent || '');
+                    const nextSource = currentlyCustom ? 'page' : 'custom';
+                    queueFilterToggleBtn.textContent = `Filters: ${nextSource === 'custom' ? 'Custom' : 'Page'}`;
+                    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+                        chrome.storage.local.get(['linkedinQueueSettings'], (res) => {
+                            const updated = Object.assign({ filterSource: 'page' }, res?.linkedinQueueSettings || {}, { filterSource: nextSource });
+                            chrome.storage.local.set({ linkedinQueueSettings: updated });
+                        });
+                    }
+                    this.showToast(toast, `LinkedIn Queue: Using ${nextSource === 'custom' ? 'Custom Filters' : 'Active Page Filters'}`, 'info');
+                });
+            }
+            if (queueApplyBtn) {
+                queueApplyBtn.addEventListener('click', () => {
+                    if (didMove) return;
+                    this.startLinkedInQueue();
+                });
+            }
+            if (queuePauseBtn) {
+                queuePauseBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    this.togglePauseLinkedInQueue();
+                });
+            }
+            if (queueStopBtn) {
+                queueStopBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    this.stopLinkedInQueue();
+                });
+            }
             minimizeBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 wrapper.classList.add('is-minimized');
@@ -717,6 +859,89 @@ window.UnifiedAutofillButton = class {
         this.setRunningState(false);
         if (this.toast) {
             this.showToast(this.toast, '⏹ Agent stopped', 'info');
+        }
+    }
+
+    /**
+     * Launch the Filter-Aware LinkedIn Easy Apply Auto-Queue directly from the floating toolbar.
+     */
+    async startLinkedInQueue() {
+        const RunnerClass = (typeof window !== 'undefined' && window.LinkedInJobQueueRunner) ||
+            (typeof LinkedInJobQueueRunner !== 'undefined' ? LinkedInJobQueueRunner : null);
+        if (!RunnerClass) {
+            if (this.toast) this.showToast(this.toast, 'Queue runner unavailable. Reload tab.', 'error');
+            return;
+        }
+        if (this.activeQueueRunner && (this.activeQueueRunner.state === 'running' || this.activeQueueRunner.state === 'paused' || this.activeQueueRunner.state === 'paused_input')) {
+            return;
+        }
+
+        const storageData = await new Promise((resolve) => {
+            if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+                chrome.storage.local.get(['linkedinQueueSettings', 'autofillProfile', 'userProfile', 'profile'], resolve);
+            } else {
+                resolve({});
+            }
+        });
+        const profile = storageData?.autofillProfile || storageData?.userProfile || storageData?.profile || {};
+        const queueSettings = storageData?.linkedinQueueSettings || {};
+
+        const runner = new RunnerClass({
+            onStatusChange: (payload) => this.updateQueueProgress(payload)
+        });
+        this.activeQueueRunner = runner;
+        if (typeof window !== 'undefined') window.__linkedInJobQueueRunnerInstance = runner;
+
+        this.updateQueueProgress({ state: 'running', applied: 0, maxApplications: queueSettings.maxApplicationsPerSession || 15, statusText: 'Queue: Starting...' });
+        const result = await runner.run({ ...queueSettings, profile });
+        if (result?.status === 'completed') {
+            if (this.toast) this.showToast(this.toast, `✅ Queue done: ${result.applied} applied, ${result.skipped} skipped`, 'success');
+        }
+    }
+
+    togglePauseLinkedInQueue() {
+        const runner = this.activeQueueRunner || (typeof window !== 'undefined' ? window.__linkedInJobQueueRunnerInstance : null);
+        if (!runner) return;
+        if (runner.isPaused) {
+            runner.resume();
+        } else {
+            runner.pause('Paused: User requested pause');
+        }
+    }
+
+    stopLinkedInQueue() {
+        const runner = this.activeQueueRunner || (typeof window !== 'undefined' ? window.__linkedInJobQueueRunnerInstance : null);
+        if (runner && typeof runner.stop === 'function') {
+            runner.stop();
+        }
+        this.activeQueueRunner = null;
+        this.updateQueueProgress({ state: 'stopped', statusText: 'Stopped' });
+        if (this.toast) this.showToast(this.toast, '⏹ Auto-Apply Queue stopped', 'info');
+    }
+
+    updateQueueProgress(payload = {}) {
+        const state = payload.state || 'idle';
+        const isActive = state === 'running' || state === 'paused' || state === 'paused_input';
+
+        if (this.queueApplyBtn) this.queueApplyBtn.style.display = isActive ? 'none' : (this.queueApplyBtn.dataset?.hiddenOutsideLinkedIn ? 'none' : 'flex');
+        if (this.queueFilterToggleBtn) this.queueFilterToggleBtn.style.display = isActive ? 'none' : (this.queueFilterToggleBtn.dataset?.hiddenOutsideLinkedIn ? 'none' : 'inline-flex');
+        if (this.queuePauseBtn) {
+            this.queuePauseBtn.style.display = isActive ? 'flex' : 'none';
+            this.queuePauseBtn.textContent = (state === 'paused' || state === 'paused_input') ? '▶ Resume' : '⏸ Pause';
+        }
+        if (this.queueStopBtn) this.queueStopBtn.style.display = isActive ? 'flex' : 'none';
+
+        if (this.queueStatusPill) {
+            const msg = payload.statusText || `Queue: ${payload.applied ?? 0}/${payload.maxApplications ?? 15} applied`;
+            this.queueStatusPill.textContent = msg;
+            this.queueStatusPill.classList.remove('is-paused', 'is-alert');
+            if (isActive || state === 'security_halt' || state === 'completed') {
+                this.queueStatusPill.classList.add('is-visible');
+            } else {
+                this.queueStatusPill.classList.remove('is-visible');
+            }
+            if (state === 'paused' || state === 'paused_input') this.queueStatusPill.classList.add('is-paused');
+            if (state === 'security_halt' || state === 'error') this.queueStatusPill.classList.add('is-alert');
         }
     }
 
