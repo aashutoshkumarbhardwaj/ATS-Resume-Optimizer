@@ -557,6 +557,8 @@ window.UnifiedAutofillButton = class {
                     </span>
                     <span class="btn-text">Run Agent</span>
                 </button>
+                <button class="autofill-btn queue-ctrl-btn" id="agent-pause-btn" style="display:none;" title="Pause or Resume Autonomous Agent">⏸ Pause</button>
+                <button class="autofill-btn queue-ctrl-btn" id="agent-continue-btn" style="display:none;" title="Continue / Skip Waiting Field">⏭ Continue</button>
                 <button class="autofill-btn instant-btn" id="instant-fill-btn" title="Instant Fast Autofill">
                     <span class="btn-icon">⚡</span>
                     <span class="btn-text">Instant</span>
@@ -624,6 +626,8 @@ window.UnifiedAutofillButton = class {
             
             // Get elements from shadow DOM
             const agentBtn = wrapper.querySelector('#run-agent-btn');
+            const agentPauseBtn = wrapper.querySelector('#agent-pause-btn');
+            const agentContinueBtn = wrapper.querySelector('#agent-continue-btn');
             const instantBtn = wrapper.querySelector('#instant-fill-btn');
             const queueApplyBtn = wrapper.querySelector('#queue-apply-btn');
             const queueFilterToggleBtn = wrapper.querySelector('#queue-filter-toggle-btn');
@@ -636,6 +640,8 @@ window.UnifiedAutofillButton = class {
             const toast = wrapper.querySelector('.toast-notification');
 
             this.agentBtn = agentBtn;
+            this.agentPauseBtn = agentPauseBtn;
+            this.agentContinueBtn = agentContinueBtn;
             this.instantBtn = instantBtn;
             this.queueApplyBtn = queueApplyBtn;
             this.queueFilterToggleBtn = queueFilterToggleBtn;
@@ -718,9 +724,53 @@ window.UnifiedAutofillButton = class {
                 if (this.agentState === 'running') {
                     this.stopAutonomousAgent();
                 } else {
+                    // Synchronously request Chrome Side Panel open while user-gesture token is active
+                    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+                        try { chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }, () => { void chrome.runtime?.lastError; }); } catch (e) {}
+                    }
                     this.performAutofill(toast, agentBtn, wrapper, 'autonomous');
                 }
             });
+            if (agentPauseBtn) {
+                agentPauseBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const orch = (typeof window !== 'undefined' && window.__autonomousAgentOrchestratorInstance) || this.activeOrchestrator;
+                    if (!orch) return;
+                    if (orch.state === 'PAUSED_MANUAL' || orch.state === 'PAUSED_WAITING_FOR_USER' || orch.isPaused) {
+                        orch.resume?.();
+                    } else {
+                        orch.pause?.();
+                    }
+                });
+            }
+            if (agentContinueBtn) {
+                agentContinueBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const orch = (typeof window !== 'undefined' && window.__autonomousAgentOrchestratorInstance) || this.activeOrchestrator;
+                    if (orch && typeof orch.continueOrSkip === 'function') {
+                        orch.continueOrSkip();
+                    }
+                });
+            }
+            if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+                window.addEventListener('joborbit-agent-state', (ev) => {
+                    const detail = ev?.detail || {};
+                    const st = detail.state || 'IDLE';
+                    const active = detail.isRunning && st !== 'STOPPED' && st !== 'IDLE' && st !== 'COMPLETED';
+                    if (active && this.agentState !== 'running') {
+                        this.setRunningState(true);
+                    } else if (!active && this.agentState === 'running') {
+                        this.setRunningState(false);
+                    }
+                    if (this.agentPauseBtn) {
+                        this.agentPauseBtn.style.display = active ? 'flex' : 'none';
+                        this.agentPauseBtn.textContent = (st === 'PAUSED_MANUAL' || st === 'PAUSED_WAITING_FOR_USER') ? '▶ Resume' : '⏸ Pause';
+                    }
+                    if (this.agentContinueBtn) {
+                        this.agentContinueBtn.style.display = (st === 'PAUSED_WAITING_FOR_USER' || st === 'PAUSED_MANUAL') ? 'flex' : 'none';
+                    }
+                });
+            }
             instantBtn.addEventListener('click', () => {
                 if (didMove) return;
                 this.performAutofill(toast, instantBtn, wrapper, 'simple');
@@ -810,6 +860,11 @@ window.UnifiedAutofillButton = class {
                 iconSpan.classList.remove('spinner');
             }
             if (textSpan) textSpan.textContent = 'Stop Agent';
+            if (this.agentPauseBtn) {
+                this.agentPauseBtn.style.display = 'flex';
+                this.agentPauseBtn.textContent = '⏸ Pause';
+            }
+            if (this.agentContinueBtn) this.agentContinueBtn.style.display = 'none';
             if (this.instantBtn) this.instantBtn.style.display = 'none';
         } else {
             this.isProcessing = false;
@@ -821,6 +876,8 @@ window.UnifiedAutofillButton = class {
                 iconSpan.classList.remove('spinner');
             }
             if (textSpan) textSpan.textContent = 'Run Agent';
+            if (this.agentPauseBtn) this.agentPauseBtn.style.display = 'none';
+            if (this.agentContinueBtn) this.agentContinueBtn.style.display = 'none';
             if (this.instantBtn) {
                 this.instantBtn.style.display = 'flex';
                 this.instantBtn.classList.remove('loading');
@@ -1039,17 +1096,10 @@ window.UnifiedAutofillButton = class {
         
         try {
             // Get profile from storage (check multiple storage keys)
-            chrome.storage.local.get(['autofillProfile', 'userProfile', 'user_profile', 'profile', 'candidate_profile'], (result) => {
-                const profile = result.autofillProfile || result.userProfile || result.user_profile || result.profile || result.candidate_profile || {};
+            chrome.storage.local.get(['autofillProfile', 'userProfile', 'user_profile', 'profile', 'candidate_profile', 'activePersona'], (result) => {
+                const profile = result.activePersona || result.autofillProfile || result.userProfile || result.user_profile || result.profile || result.candidate_profile || {};
                 
                 console.log('[UnifiedButton] 📦 Profile:', profile ? `present (${Object.keys(profile).length} keys)` : 'EMPTY');
-                
-                if (mode === 'autonomous' && (!profile || Object.keys(profile).length === 0)) {
-                    console.warn('[UnifiedButton] ⚠️ No profile in storage');
-                    this.showToast(toastEl, 'Please fill profile in popup first!', 'error');
-                    this.setRunningState(false);
-                    return;
-                }
                 
                 // Call AutofillOrchestrator directly - no messaging!
                 console.log(`[UnifiedButton] 🚀 Calling AutofillOrchestrator in ${mode} mode...`);

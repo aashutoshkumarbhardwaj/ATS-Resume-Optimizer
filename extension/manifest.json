@@ -11,7 +11,9 @@
     "tabs",
     "identity",
     "alarms",
-    "sidePanel",
+    "sidePanel"
+  ],
+  "optional_permissions": [
     "debugger"
   ],
   "host_permissions": [
@@ -53,6 +55,7 @@
         "src/contentScript/QuestionExtractionEngine.js",
         "src/contentScript/BrowserAutomationModule.js",
         "src/contentScript/agent/UniversalFormScanner.js",
+        "src/contentScript/AccessibilitySnapshotEngine.js",
         "src/contentScript/ApplicationUnderstandingEngine.js",
         "src/contentScript/IntelligentFormFiller.js",
         "src/contentScript/floatingButtonManager.js",
@@ -78,6 +81,7 @@
         "src/contentScript/agent/HumanBehaviorSimulator.js",
         "src/contentScript/agent/LinkedInEasyApplyAgent.js",
         "src/contentScript/agent/LinkedInJobQueueRunner.js",
+        "src/contentScript/UniversalActionExecutor.js",
         "src/contentScript/agent/AutonomousAgentOrchestrator.js",
         "src/contentScript/content-script.js"
       ],

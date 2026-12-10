@@ -205,13 +205,16 @@ const VirtualCursorStyles = `
     opacity: 1;
 }
 
-/* Interactive Question Card - Fixed Top-Right Above Any Modal */
+/* Interactive Question Card - Strictly Fixed Inside Current Viewport Above Any Modal */
 .agent-dialogue-card {
     position: fixed;
-    top: 20px;
-    right: 20px;
-    width: 340px;
-    max-width: calc(100vw - 40px);
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 360px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
     background: #ffffff;
     border: 1.5px solid #d97757;
     border-radius: 14px;

@@ -46,6 +46,15 @@ function getUniversalScannerHelpers() {
     return null;
 }
 
+function getFieldClassifierClass() {
+    if (typeof window !== 'undefined' && window.FieldClassifier) return window.FieldClassifier;
+    if (typeof FieldClassifier !== 'undefined') return FieldClassifier;
+    if (typeof require !== 'undefined') {
+        try { return require('../ApplicationUnderstandingEngine.js').FieldClassifier; } catch (e) {}
+    }
+    return null;
+}
+
 class PersonalAgentBrain {
     constructor() {
         const ClientClass = getFreeLLMClientClass();
@@ -104,21 +113,26 @@ class PersonalAgentBrain {
             const syncStore = localData.jobOrbitSyncData || {};
             const dbProfile = syncStore.profile || {};
             const autoProfile = syncData.autofillProfile || localData.autofillProfile || {};
+            const activePersonaProfile = syncData.activePersona || localData.activePersona || {};
             const userModelProfile = syncData.userProfile || localData.userProfile || {};
             const legacyProfile = localData.currentProfile || localData.profile || localData.user_profile || localData.candidate_profile || {};
 
-            // Candidate objects in priority order (user custom profiles -> synced DB profiles -> session -> legacy)
+            // Candidate objects in priority order (Active Persona -> autofill profile -> userModel -> synced DB -> session -> legacy)
             const profileSources = [
+                activePersonaProfile,
+                activePersonaProfile.customFields,
                 autoProfile,
                 autoProfile.customFields,
                 userModelProfile,
+                userModelProfile.customFields,
                 dbProfile,
                 dbProfile.customFields,
                 sessionProfile,
                 sessionProfile.customFields,
                 sessionUser,
                 localData.currentProfile,
-                legacyProfile
+                legacyProfile,
+                legacyProfile.customFields
             ].filter(Boolean);
 
             const isPdfArtifact = (val) => /\b(?:pdftex|xetex|luatex|latex|overleaf|endobj|flatedecode|fontdescriptor|mediabox|creator|producer)\b/i.test(String(val || '')) || /^version$/i.test(String(val || '').trim());
@@ -212,9 +226,9 @@ class PersonalAgentBrain {
                     userModelProfile?.auto_acknowledge_privacy ||
                     userModelProfile?.autoAcknowledgePrivacy
                 ),
-                user_confirmed: Boolean(autoProfile?.user_confirmed || dbProfile?.user_confirmed || userModelProfile?.user_confirmed || sessionProfile?.user_confirmed),
-                gender_user_confirmed: Boolean(autoProfile?.gender_user_confirmed || dbProfile?.gender_user_confirmed || userModelProfile?.gender_user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
-                age_user_confirmed: Boolean(autoProfile?.age_user_confirmed || dbProfile?.age_user_confirmed || userModelProfile?.age_user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
+                user_confirmed: Boolean(activePersonaProfile?.user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed || userModelProfile?.user_confirmed || sessionProfile?.user_confirmed),
+                gender_user_confirmed: Boolean(activePersonaProfile?.gender_user_confirmed || autoProfile?.gender_user_confirmed || dbProfile?.gender_user_confirmed || userModelProfile?.gender_user_confirmed || activePersonaProfile?.user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
+                age_user_confirmed: Boolean(activePersonaProfile?.age_user_confirmed || autoProfile?.age_user_confirmed || dbProfile?.age_user_confirmed || userModelProfile?.age_user_confirmed || activePersonaProfile?.user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
                 
                 // Contact
                 email: pickVal('email', 'userEmail', 'user_email', 'contact_email'),
@@ -222,8 +236,8 @@ class PersonalAgentBrain {
                 country_code: pickVal('country_code', 'countryCode', 'dial_code', 'dialCode', 'phone_country_code'),
                 
                 // Location
-                location: pickVal('location', 'city', 'currentCity'),
-                city: pickVal('city', 'location', 'currentCity'),
+                location: pickVal('location', 'presentLocation', 'present_location', 'currentLocation', 'current_location', 'city', 'currentCity', 'current_city', 'Present Location', 'Current City'),
+                city: pickVal('city', 'currentCity', 'current_city', 'location', 'presentLocation', 'present_location', 'currentLocation', 'current_location', 'Present Location', 'Current City'),
                 state: pickVal('state', 'province', 'region'),
                 country: pickVal('country', 'currentCountry') || '',
                 zip: pickVal('zip', 'postal_code', 'postalCode', 'pinCode', 'pincode', 'zipCode'),
@@ -231,17 +245,17 @@ class PersonalAgentBrain {
                 address_line2: pickVal('address_line2', 'addressLine2', 'apt', 'suite', 'unit', 'building'),
                 
                 // Online Presence & Portfolio
-                linkedin: pickVal('linkedin', 'linkedIn', 'linkedinUrl', 'linkedin_url'),
-                github: pickVal('github', 'gitHub', 'githubUrl', 'github_url'),
-                portfolio: pickVal('portfolio', 'website', 'personalWebsite', 'portfolioUrl', 'portfolio_link'),
-                twitter: pickVal('twitter', 'x', 'twitterUrl', 'twitter_url', 'x_url'),
+                linkedin: pickVal('linkedin', 'linkedIn', 'linkedinUrl', 'linkedin_url', 'LinkedIn Profile'),
+                github: pickVal('github', 'gitHub', 'githubUrl', 'github_url', 'githubProfile', 'github_profile', 'GitHub Profile'),
+                portfolio: pickVal('portfolio', 'website', 'personalWebsite', 'portfolioUrl', 'portfolio_link', 'websiteUrl', 'website_url'),
+                twitter: pickVal('twitter', 'twitterUrl', 'twitter_url', 'xUrl', 'x_url', 'x'),
                 resume_url: pickVal('resume_url', 'resume_link', 'resumeUrl', 'default_resume') || pickVal('portfolio', 'linkedin', 'github'),
                 
                 // Professional Background
                 current_title: pickVal('current_title', 'currentJobTitle', 'jobTitle', 'title', 'role', 'current_role'),
                 current_company: pickVal('current_company', 'currentCompany', 'company', 'employer'),
-                years_of_experience: pickVal('years_of_experience', 'yearsOfExperience', 'yearsExperience', 'experience_years', 'experience'),
-                notice_period: pickVal('notice_period', 'noticePeriod', 'availability') || 'Immediately',
+                years_of_experience: pickVal('years_of_experience', 'yearsOfExperience', 'yearsExperience', 'experience_years', 'totalExperience', 'total_experience', 'yoe', 'Total Years of Experience', 'experience'),
+                notice_period: pickVal('notice_period', 'noticePeriod', 'availability', 'earliestStartDate', 'earliest_start_date', 'Notice Period') || 'Immediately',
                 current_salary: pickVal('current_salary', 'currentSalary', 'currentCTC', 'current_ctc'),
                 expected_salary: pickVal('expected_salary', 'expectedSalary', 'salary', 'expectedCTC', 'expected_ctc'),
                 hourly_rate: pickVal('hourly_rate', 'hourlyRate', 'target_hourly'),
@@ -273,7 +287,8 @@ class PersonalAgentBrain {
                     sessionProfile?.customFields || {},
                     dbProfile?.customFields || {},
                     userModelProfile?.customFields || {},
-                    autoProfile?.customFields || {}
+                    autoProfile?.customFields || {},
+                    activePersonaProfile?.customFields || {}
                 )
             };
 
@@ -819,8 +834,15 @@ class PersonalAgentBrain {
         }
 
         let num = NaN;
-        const rawYoe = String(p.years_of_experience || p.yearsOfExperience || '');
+        const rawYoe = String(
+            this.getProfileVal(
+                'years_of_experience', 'yearsOfExperience', 'yearsExperience',
+                'yoe', 'totalExperience', 'total_experience', 'experience_years',
+                'Total Years of Experience', 'Years of Experience'
+            ) || ''
+        );
         const yoeMatch = rawYoe.match(/(\d+(?:\.\d+)?)/);
+        const hadExplicitYoe = Boolean(yoeMatch);
         if (yoeMatch) {
             num = parseFloat(yoeMatch[1]);
         }
@@ -845,7 +867,7 @@ class PersonalAgentBrain {
             }
         }
 
-        if (isNaN(num) || num <= 0) {
+        if (isNaN(num) || (!hadExplicitYoe && num <= 0) || num < 0) {
             return null;
         }
 
@@ -1458,11 +1480,11 @@ Exact replacement value:`;
     resolveSocialOther(usedValues = new Set()) {
         const p = this.profile || {};
         const candidates = [
-            p.linkedin,
-            p.github,
-            p.twitter,
-            p.portfolio,
-            p.website
+            p.linkedin, p.linkedIn, p.linkedinUrl, p.linkedin_url,
+            p.github, p.gitHub, p.githubUrl, p.github_url, p.githubProfile, p.github_profile,
+            p.twitter, p.twitterUrl, p.twitter_url, p.xUrl, p.x_url, p.x,
+            p.portfolio, p.website, p.portfolioUrl, p.websiteUrl,
+            this.getProfileVal('Other social network', 'social_other', 'socialNetwork', 'Social Profile', 'GitHub Profile', 'X URL', 'Twitter URL')
         ];
 
         // Extract additional URLs from resumeData and resumeText
@@ -1700,12 +1722,12 @@ Candidate Profile & Resume Evidence:
         }
 
         // --- STRICT FACTUAL_PROFILE & UNKNOWN_FACTUAL WATERFALL (never calls SmartAnswerEngine.open) ---
-        // Step 1: Verified profile fields & explicit option matches
+        // Step 1: Verified Active Persona / profile fields & explicit option matches (confidence: 1.0)
         const deterministicVal = this.getDeterministicValue(rawLabel, intent, { ...fieldData, context, usedValues });
         const validDet = validateResolved(deterministicVal);
         if (validDet !== null) {
             if (cacheKey) this.answerCache.set(cacheKey, validDet);
-            return { value: validDet, source: 'deterministic_profile', confidence: 0.95, questionKind };
+            return { value: validDet, source: 'deterministic_profile', confidence: 1.0, questionKind };
         }
 
         if (questionKind === 'FACTUAL_PROFILE') {
@@ -1955,6 +1977,41 @@ Candidate Knowledge Base:
     }
 
     /**
+     * Unified profile & customFields key normalizer across camelCase, snake_case, and human labels
+     */
+    getProfileVal(...keys) {
+        const p = this.profile || {};
+        const flatNormMap = new Map();
+        const addEntries = (obj) => {
+            if (!obj || typeof obj !== 'object') return;
+            for (const [k, v] of Object.entries(obj)) {
+                if (v === undefined || v === null || k === 'customFields') continue;
+                const s = String(v).trim();
+                if (!s) continue;
+                const norm = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+                if (norm && !flatNormMap.has(norm)) flatNormMap.set(norm, s);
+            }
+        };
+        addEntries(p);
+        addEntries(p.customFields);
+
+        for (const k of keys) {
+            if (!k) continue;
+            if (p[k] !== undefined && p[k] !== null && String(p[k]).trim() !== '') {
+                return String(p[k]).trim();
+            }
+            if (p.customFields && p.customFields[k] !== undefined && p.customFields[k] !== null && String(p.customFields[k]).trim() !== '') {
+                return String(p.customFields[k]).trim();
+            }
+            const nk = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+            if (nk && flatNormMap.has(nk)) {
+                return flatNormMap.get(nk);
+            }
+        }
+        return '';
+    }
+
+    /**
      * Fast deterministic lookup against consolidated profile & resume data
      */
     getDeterministicValue(rawLabel, intent, fieldData = {}) {
@@ -2088,7 +2145,16 @@ Candidate Knowledge Base:
             /(?:^|\b)city\b|current\s*city|residing\s*city|town|present\s*location|current\s*location|your\s*location|where\s*are\s*you\s*(?:currently\s*)?(?:located|based)|residing\s*(?:in|at)|based\s*(?:in|out\s*of)/i.test(cleanLabel) ||
             (/\blocation\b/i.test(cleanLabel) && !/relocat|preferred\s*location|desired\s*location|work\s*location\s*preference/i.test(cleanLabel))
         ) {
-            let cityVal = p.city || p.customFields?.['Present Location'] || p.customFields?.['Location'] || '';
+            const isExplicitLocationQ = /location/i.test(cleanLabel) && !/\bcity\b/i.test(cleanLabel);
+            let cityVal = isExplicitLocationQ
+                ? this.getProfileVal(
+                    'presentLocation', 'present_location', 'location', 'currentLocation', 'current_location',
+                    'Present Location', 'Current Location', 'Location', 'city', 'currentCity', 'current_city', 'Current City'
+                )
+                : this.getProfileVal(
+                    'city', 'currentCity', 'current_city', 'Current City', 'location', 'presentLocation', 'present_location',
+                    'currentLocation', 'current_location', 'Present Location', 'Current Location', 'Location'
+                );
             if (cityVal) {
                 cityVal = String(cityVal).replace(/^(?:technology|engineering|bachelor|master|science|arts|university|college|school|institute)[\s\-_]*/i, '').trim();
             }
@@ -2108,13 +2174,13 @@ Candidate Knowledge Base:
             return cityVal || null;
         }
         if (/country(?:\s*[\/\-]?\s*region)?|nationality/i.test(cleanLabel)) {
-            return p.country || null;
+            return this.getProfileVal('country', 'currentCountry', 'Country') || null;
         }
         if (/(?:^|\b)state\b|province|\bregion\b|state\/province/i.test(cleanLabel)) {
-            return p.state || null;
+            return this.getProfileVal('state', 'province', 'region', 'State') || null;
         }
         if (/postal|zip|pin\s*code|pincode|zipcode/i.test(cleanLabel)) {
-            return p.zip || null;
+            return this.getProfileVal('zip', 'postal_code', 'postalCode', 'pinCode', 'zipCode', 'Postal Code', 'Zip Code') || null;
         }
 
         const normUrl = (u) => {
@@ -2128,10 +2194,10 @@ Candidate Knowledge Base:
 
         // --- 4. Resume & Links ---
         if (/resume|cv|curriculum\s*vitae/i.test(cleanLabel) || /paste.*resume|upload.*resume|host.*resume/i.test(cleanLabel)) {
-            return normUrl(p.resume_url || p.resume_link || p.portfolio || p.linkedin || p.github) || null;
+            return normUrl(this.getProfileVal('resume_url', 'resumeUrl', 'resume_link', 'portfolio', 'linkedin', 'github')) || null;
         }
         if (intent === 'linkedin' || (/linkedin/i.test(cleanLabel) && intent !== 'social_other')) {
-            return normUrl(p.linkedin || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_\-\/]+/i)?.[0] : null)) || null;
+            return normUrl(this.getProfileVal('linkedin', 'linkedIn', 'linkedinUrl', 'linkedin_url', 'LinkedIn Profile', 'LinkedIn') || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_\-\/]+/i)?.[0] : null)) || null;
         }
         if (
             intent === 'social_other' ||
@@ -2144,13 +2210,13 @@ Candidate Knowledge Base:
             return this.resolveSocialOther(usedSet);
         }
         if (intent === 'github' || /github/i.test(cleanLabel)) {
-            return normUrl(p.github || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?github\.com\/[a-zA-Z0-9_\-\.]+/i)?.[0] : null)) || null;
+            return normUrl(this.getProfileVal('github', 'gitHub', 'githubUrl', 'github_url', 'githubProfile', 'github_profile', 'GitHub Profile', 'GitHub URL', 'GitHub') || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?github\.com\/[a-zA-Z0-9_\-\.]+/i)?.[0] : null)) || null;
         }
         if (intent === 'twitter' || /twitter|\bx\b.*(?:profile|handle|fka|url)|x\s*\(fka\s*twitter\)/i.test(cleanLabel)) {
-            return normUrl(p.twitter || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null)) || null;
+            return normUrl(this.getProfileVal('twitter', 'twitterUrl', 'twitter_url', 'xUrl', 'x_url', 'x', 'Twitter', 'X URL') || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null)) || null;
         }
         if (intent === 'portfolio' || /portfolio|personal\s*website|website|blog|personal\s*site/i.test(cleanLabel)) {
-            return normUrl(p.portfolio || p.website || p.github) || null;
+            return normUrl(this.getProfileVal('portfolio', 'website', 'portfolioUrl', 'websiteUrl', 'personalWebsite', 'Portfolio', 'Website', 'github')) || null;
         }
         if (inputType === 'url' || placeholder.includes('url') || placeholder.includes('link') || placeholder.includes('http')) {
             if (/resume/i.test(cleanLabel)) return normUrl(p.resume_url || p.portfolio || p.linkedin);
@@ -2222,14 +2288,15 @@ Candidate Knowledge Base:
         }
 
         // --- 6. Earliest Start Date & Notice Period Reasoning ---
-        if (/notice\s*period/i.test(cleanLabel) && inputType !== 'date' && p.notice_period) {
+        const noticeVal = this.getProfileVal('notice_period', 'noticePeriod', 'availability', 'earliestStartDate', 'earliest_start_date', 'Notice Period');
+        if (/notice\s*period/i.test(cleanLabel) && inputType !== 'date' && noticeVal) {
             if (fieldData.isNumeric || fieldData.forceNumeric || (fieldData.maxLength > 0 && fieldData.maxLength <= 15)) {
-                return this.deriveNumericOrShortFallback(cleanLabel, p.notice_period, fieldData);
+                return this.deriveNumericOrShortFallback(cleanLabel, noticeVal, fieldData);
             }
-            return p.notice_period;
+            return noticeVal;
         }
         if (/earliest\s*(?:start|joining|date|available)|start\s*date|joining\s*date|when\s*can\s*you\s*start|available\s*(?:start\s*)?date|earliest\s*date/i.test(cleanLabel)) {
-            if (!p.notice_period) return null;
+            if (!noticeVal) return null;
             const isDateField = inputType === 'date' || /yyyy|dd[\/-]mm|mm[\/-]dd|date/i.test(placeholder) || /date/i.test(nameAttr);
             const formatHint = inputType === 'date' ? 'date_input' : (/dd[\/-]mm/i.test(placeholder) ? 'DD/MM/YYYY' : (/mm[\/-]dd/i.test(placeholder) ? 'MM/DD/YYYY' : 'YYYY-MM-DD'));
             if (isDateField || /date/i.test(cleanLabel)) {
@@ -2315,11 +2382,12 @@ Candidate Knowledge Base:
             }
         }
         if (/notice\s*period|availability|how\s*soon|joining\s*time/i.test(cleanLabel)) {
-            if (!p.notice_period) return null;
+            const np = this.getProfileVal('notice_period', 'noticePeriod', 'availability', 'earliestStartDate', 'earliest_start_date', 'Notice Period');
+            if (!np) return null;
             if (fieldData.isNumeric || fieldData.forceNumeric || (fieldData.maxLength > 0 && fieldData.maxLength <= 15)) {
-                return this.deriveNumericOrShortFallback(cleanLabel, p.notice_period, fieldData);
+                return this.deriveNumericOrShortFallback(cleanLabel, np, fieldData);
             }
-            return p.notice_period;
+            return np;
         }
         if (/current\s*(?:salary|ctc|compensation|pay|package)|\bpresent\s*(?:salary|ctc)\b/i.test(cleanLabel)) {
             if (p.current_salary && /\d/.test(String(p.current_salary))) {
@@ -3101,6 +3169,315 @@ Reasoning Rules:
             return await this.contextGraphEngine.recordFormSubmission(formRecord);
         }
         return null;
+    }
+
+    /**
+     * Hybrid @eN Snapshot Batched Mapping:
+     * 1. Runs Deterministic Fast-Path first across high-confidence profile & evidence rules
+     * 2. Sends ONLY remaining unresolved @eN nodes in one batched JSON LLM call (strict UNKNOWN rule)
+     * 3. Re-validates every value via isValidAnswerForField() + usedValues deduplication
+     */
+    async resolveSnapshotBatch(snapshot, context = {}) {
+        if (!this.isInitialized) await this.init();
+
+        const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
+        const usedValues = context.usedValues instanceof Set ? context.usedValues : new Set();
+
+        // Seed usedValues with any already-filled values present in snapshot nodes
+        for (const n of nodes) {
+            if (n?.role === 'button') continue;
+            const cur = String(n?.state?.value ?? '').trim();
+            if (cur && n?.role !== 'checkbox' && n?.role !== 'switch') {
+                usedValues.add(cur.toLowerCase());
+            }
+        }
+
+        const ClassifierCls = getFieldClassifierClass();
+        const classifier = ClassifierCls ? new ClassifierCls() : null;
+
+        const actionForNode = (node) => {
+            if (node.role === 'radiogroup' || node.role === 'checkbox' || node.role === 'switch') return 'select_choice';
+            if (node.role === 'combobox' || node.isCombobox || node.tagName === 'SELECT') return 'select_combobox';
+            return 'fill_text';
+        };
+
+        const actionByRef = new Map();
+        const unresolvedNodes = [];
+        let fastPathCount = 0;
+
+        // Pass 1: Deterministic Fast-Path + Local Verified Evidence first
+        for (const node of nodes) {
+            if (!node || node.role === 'button') continue;
+            const label = node.accessibleName || node.label || node.name || '';
+            const cleanLabel = this.cleanQuestionLabel(label) || label;
+
+            let semanticIntent = node.semanticIntent || null;
+            if (!semanticIntent && classifier) {
+                semanticIntent = classifier.classify({
+                    label,
+                    placeholder: node.placeholder || '',
+                    ariaLabel: node.ariaLabel || '',
+                    autocomplete: node.autocomplete || '',
+                    type: node.inputType || node.type || 'text',
+                    name: node.name || '',
+                    id: node.id || ''
+                });
+            }
+            const intent = (semanticIntent && semanticIntent.intent && semanticIntent.intent !== 'unknown')
+                ? semanticIntent.intent
+                : (node.intent || 'unknown');
+            const questionKind = this.classifyQuestionKind(cleanLabel, { ...node, semanticIntent, intent });
+            const enrichedField = { ...node, semanticIntent, intent, questionKind, usedValues };
+
+            const validateCandidate = (candVal) => {
+                if (candVal === null || candVal === undefined || String(candVal).trim() === '') return null;
+                const constrained = this.applyFieldConstraints(candVal, cleanLabel, enrichedField);
+                if (constrained === null || constrained === undefined || String(constrained).trim() === '') return null;
+                if (!this.isValidAnswerForField(constrained, cleanLabel, enrichedField)) return null;
+                return String(constrained).trim();
+            };
+
+            let matchedVal = null;
+            let source = null;
+            let conf = 0;
+
+            const detVal = this.getDeterministicValue(label, intent, { ...enrichedField, context });
+            const validDet = validateCandidate(detVal);
+            if (validDet !== null) {
+                matchedVal = validDet;
+                source = 'deterministic_profile';
+                conf = 0.95;
+            } else if (questionKind === 'FACTUAL_PROFILE') {
+                const syn = validateCandidate(this.matchSemanticSynonym(cleanLabel, enrichedField, usedValues));
+                if (syn !== null) {
+                    matchedVal = syn;
+                    source = 'local_semantic_map';
+                    conf = 0.88;
+                }
+            }
+
+            if (matchedVal === null && Array.isArray(node.options) && node.options.length > 0) {
+                const optVal = validateCandidate(await this.matchOption(enrichedField, { ...context, usedValues }));
+                if (optVal !== null) {
+                    matchedVal = optVal;
+                    source = 'option_matcher';
+                    conf = 0.86;
+                }
+            }
+
+            const cacheKey = cleanLabel.toLowerCase().trim();
+            if (matchedVal === null && cacheKey && this.answerCache.has(cacheKey)) {
+                const validCache = validateCandidate(this.answerCache.get(cacheKey));
+                if (validCache !== null) {
+                    matchedVal = validCache;
+                    source = 'local_qa_cache';
+                    conf = 0.90;
+                } else {
+                    this.purgeInvalidCachedAnswer(label, cleanLabel);
+                }
+            }
+
+            if (matchedVal === null) {
+                const mem = validateCandidate(this.findInMemory(cleanLabel));
+                if (mem !== null) {
+                    matchedVal = mem;
+                    source = 'ai_memory';
+                    conf = 0.85;
+                }
+            }
+
+            if (matchedVal === null && questionKind !== 'BEHAVIORAL_ESSAY') {
+                const fact = validateCandidate(this.extractStrictResumeFact(cleanLabel, enrichedField));
+                if (fact !== null) {
+                    matchedVal = fact;
+                    source = 'resume_fact';
+                    conf = 0.85;
+                }
+            }
+
+            if (matchedVal !== null && conf >= 0.75) {
+                usedValues.add(matchedVal.toLowerCase());
+                fastPathCount++;
+                actionByRef.set(node.refId, {
+                    ref: node.refId,
+                    uid: node.uid,
+                    action: actionForNode(node),
+                    intent,
+                    value: matchedVal,
+                    confidence: conf,
+                    source,
+                    required: Boolean(node.required),
+                    descriptor: { ...enrichedField, semanticIntent }
+                });
+            } else {
+                unresolvedNodes.push({ node, cleanLabel, intent, questionKind, enrichedField, semanticIntent });
+            }
+        }
+
+        // Pass 2: Single Batched LLM Mapping Call for Remaining Unresolved @eN Refs
+        let llmBatchCount = 0;
+        const llmReady = Boolean(
+            this.llmClient && (
+                this.llmClient.cfWorkerUrl ||
+                (this.llmClient.cfAccountId && this.llmClient.cfApiToken) ||
+                this.llmClient.geminiApiKey ||
+                this.llmClient.groqApiKey ||
+                this.llmClient.provider === 'window_ai'
+            )
+        );
+
+        if (unresolvedNodes.length > 0 && !(context && context.strictInstantOnly) && llmReady) {
+            try {
+                const p = this.profile || {};
+                const lines = unresolvedNodes.map(({ node }) => {
+                    const flags = [];
+                    if (node.required || node.state?.required) flags.push('required');
+                    if (node.role === 'combobox' || node.isCombobox) flags.push(`expanded=${Boolean(node.state?.expanded)}`);
+                    const flagStr = flags.length ? ` (${flags.join(', ')})` : '';
+                    let optStr = '';
+                    if (Array.isArray(node.options) && node.options.length > 0) {
+                        const opts = node.options.slice(0, 12).map(o => typeof o === 'string' ? o : (o.label || o.value)).filter(Boolean);
+                        if (opts.length > 0) optStr = ` options=${JSON.stringify(opts)}`;
+                    }
+                    return `[${node.refId}] ${node.role} "${(node.accessibleName || node.label || '').replace(/"/g, '\\"')}"${flagStr}${optStr}`;
+                }).join('\n');
+
+                const safeProfileSummary = {
+                    full_name: p.full_name || p.name || '',
+                    first_name: p.first_name || p.firstName || '',
+                    last_name: p.last_name || p.lastName || '',
+                    email: p.email || '',
+                    phone: p.phone || '',
+                    country: p.country || '',
+                    state: p.state || '',
+                    city: p.city || p.location || '',
+                    current_title: p.current_title || '',
+                    current_company: p.current_company || '',
+                    years_of_experience: p.years_of_experience || '',
+                    notice_period: p.notice_period || '',
+                    expected_salary: p.expected_salary || '',
+                    age: p.age || '',
+                    gender: p.gender_user_confirmed ? p.gender : '',
+                    linkedin: p.linkedin || '',
+                    github: p.github || '',
+                    twitter: p.twitter || '',
+                    portfolio: p.portfolio || '',
+                    skills: Array.isArray(this.resumeData?.skills) ? this.resumeData.skills.slice(0, 15) : (p.skills || ''),
+                    education: this.resumeData?.education || [],
+                    customFields: p.customFields || {}
+                };
+
+                const sysPrompt = `You map unresolved form controls [@eN] to verified candidate facts.
+STRICT RULES:
+1. Return ONLY strict JSON: {"actions":[{"ref":"e1","action":"fill_text|select_combobox|select_choice|ask_user|skip","intent":"...","value":"..."|null,"confidence":0.95}]}.
+2. NEVER guess, extrapolate, or fabricate missing factual values. If the exact fact is NOT in Candidate Data or Resume, return "value": null, "confidence": 0.0, and "action": "ask_user" (if marked (required)) or "skip" (if optional).
+3. For options=[...] choose an exact string from options (including numeric range brackets such as age=22 matching "20 - 29").
+4. Never return narrative sentences for short factual inputs.`;
+
+                const userPrompt = `Target Role: ${context.jobTitle || ''} at ${context.company || ''}\n\nUnresolved Controls:\n${lines}\n\nVerified Candidate Data:\n${JSON.stringify(safeProfileSummary)}`;
+
+                const rawJson = await this.llmClient.complete(sysPrompt, userPrompt);
+                if (rawJson) {
+                    const stripped = String(rawJson).replace(/```json|```/gi, '').trim();
+                    const objMatch = stripped.match(/\{[\s\S]*\}/);
+                    const parsed = objMatch ? JSON.parse(objMatch[0]) : JSON.parse(stripped);
+                    const items = Array.isArray(parsed?.actions) ? parsed.actions : [];
+                    const unresolvedByRef = new Map(unresolvedNodes.map(u => [u.node.refId, u]));
+
+                    for (const act of items) {
+                        const refId = String(act?.ref || '').replace(/^@/, '').trim();
+                        const meta = unresolvedByRef.get(refId);
+                        if (!meta) continue;
+
+                        const { node, cleanLabel, questionKind, enrichedField } = meta;
+                        const confScore = typeof act.confidence === 'number' ? act.confidence : 0;
+                        const candVal = (act.value !== null && act.value !== undefined) ? String(act.value).trim() : '';
+
+                        if (candVal && !/^unknown$/i.test(candVal) && confScore >= 0.75) {
+                            const constrained = this.applyFieldConstraints(candVal, cleanLabel, enrichedField);
+                            const checkField = { ...enrichedField, intent: act.intent || meta.intent, usedValues };
+                            if (constrained && this.isValidAnswerForField(constrained, cleanLabel, checkField)) {
+                                usedValues.add(String(constrained).trim().toLowerCase());
+                                llmBatchCount++;
+                                actionByRef.set(refId, {
+                                    ref: refId,
+                                    uid: node.uid,
+                                    action: ['fill_text', 'select_combobox', 'select_choice'].includes(act.action) ? act.action : actionForNode(node),
+                                    intent: act.intent || meta.intent,
+                                    value: String(constrained).trim(),
+                                    confidence: confScore,
+                                    source: 'llm_batched_snapshot',
+                                    required: Boolean(node.required),
+                                    descriptor: checkField
+                                });
+                                continue;
+                            }
+                        }
+
+                        // Failed validation / low confidence / null / UNKNOWN -> safe ask_user or skip
+                        actionByRef.set(refId, {
+                            ref: refId,
+                            uid: node.uid,
+                            action: node.required ? 'ask_user' : 'skip',
+                            intent: act.intent || meta.intent,
+                            value: null,
+                            confidence: 0,
+                            source: 'missing_evidence',
+                            required: Boolean(node.required),
+                            descriptor: enrichedField
+                        });
+                    }
+                }
+            } catch (err) {
+                console.warn('[PersonalAgentBrain] ⚠️ Batched snapshot mapping error, falling back to safe per-field checks:', err.message);
+            }
+        }
+
+        // Pass 3: Fallback for anything still unmapped (BEHAVIORAL_ESSAY synthesizer or safe ask_user/skip)
+        for (const item of unresolvedNodes) {
+            const { node, cleanLabel, intent, questionKind, enrichedField } = item;
+            if (actionByRef.has(node.refId)) continue;
+
+            if (questionKind === 'BEHAVIORAL_ESSAY' && !(context && context.strictInstantOnly)) {
+                const essayRes = await this.generateCandidateAnswer(enrichedField, cleanLabel, { ...context, usedValues });
+                if (essayRes && essayRes.value && this.isValidAnswerForField(essayRes.value, cleanLabel, enrichedField)) {
+                    usedValues.add(String(essayRes.value).trim().toLowerCase());
+                    actionByRef.set(node.refId, {
+                        ref: node.refId,
+                        uid: node.uid,
+                        action: actionForNode(node),
+                        intent,
+                        value: String(essayRes.value).trim(),
+                        confidence: essayRes.confidence || 0.85,
+                        source: essayRes.source || 'behavioral_essay',
+                        required: Boolean(node.required),
+                        descriptor: enrichedField
+                    });
+                    continue;
+                }
+            }
+
+            actionByRef.set(node.refId, {
+                ref: node.refId,
+                uid: node.uid,
+                action: node.required ? 'ask_user' : 'skip',
+                intent,
+                value: null,
+                confidence: 0,
+                source: 'missing_evidence',
+                required: Boolean(node.required),
+                descriptor: enrichedField
+            });
+        }
+
+        const orderedActions = [];
+        for (const node of nodes) {
+            if (actionByRef.has(node.refId)) {
+                orderedActions.push(actionByRef.get(node.refId));
+            }
+        }
+
+        return { actions: orderedActions, fastPathCount, llmBatchCount, usedValues };
     }
 }
 

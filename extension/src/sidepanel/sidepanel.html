@@ -176,6 +176,11 @@
                         Run Autonomous Agent
                     </button>
                     <div class="secondary-btn-group">
+                        <button id="btnPauseAgent" class="btn-secondary" disabled>⏸ Pause</button>
+                        <button id="btnResumeAgent" class="btn-secondary" disabled>▶ Resume</button>
+                        <button id="btnContinueAgent" class="btn-secondary" disabled>⏭ Continue</button>
+                    </div>
+                    <div class="secondary-btn-group">
                         <button id="btnFastAutofill" class="btn-secondary">⚡ Instant Autofill</button>
                         <button id="btnStopAgent" class="btn-secondary btn-danger-soft">Stop</button>
                     </div>
@@ -877,6 +882,13 @@
                         <label>Groq API Key (Fallback)</label>
                         <input type="password" id="groqApiKeyInput" placeholder="gsk_...">
                     </div>
+                    <div class="form-group" style="display:flex; align-items:flex-start; gap:8px; background:#F9F6F3; padding:8px 10px; border-radius:6px; border:1px solid rgba(0,0,0,0.08); margin-top:8px;">
+                        <input type="checkbox" id="settingEnhancedCompatibility" style="margin-top:2px; width:auto;">
+                        <label for="settingEnhancedCompatibility" style="margin:0; font-size:11px; line-height:1.35; cursor:pointer;">
+                            <strong>Enhanced Compatibility Mode (CDP + Vision Fallback)</strong><br>
+                            <span style="color:#6B655F;">Opt-in fallback for custom/canvas widgets that fails DOM verification (requests debugger permission only when enabled).</span>
+                        </label>
+                    </div>
                     <button id="btnSaveApiKeys" class="btn-secondary" style="width:100%; margin-top:6px;">
                         Save API Configuration
                     </button>
@@ -919,6 +931,8 @@
     <script src="../contentScript/agent/JobIntelligenceEngine.js"></script>
     <script src="../contentScript/agent/ResumeIntelligenceEngine.js"></script>
     <script src="../contentScript/agent/UniversalFormScanner.js"></script>
+    <script src="../contentScript/AccessibilitySnapshotEngine.js"></script>
+    <script src="../contentScript/UniversalActionExecutor.js"></script>
     <script src="sidepanel.js"></script>
 </body>
 </html>

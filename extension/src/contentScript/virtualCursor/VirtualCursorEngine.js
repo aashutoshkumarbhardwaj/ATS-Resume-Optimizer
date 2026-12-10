@@ -6,7 +6,12 @@
  */
 
 class VirtualCursorEngine {
-    constructor() {
+    constructor(options = {}) {
+        const g = typeof window !== 'undefined' ? window : globalThis;
+        if (!options?.forceNew && g && g.__atsVirtualCursorSingleton && g.__atsVirtualCursorSingleton instanceof VirtualCursorEngine) {
+            return g.__atsVirtualCursorSingleton;
+        }
+
         this.overlayId = 'ats-agent-ghost-overlay';
         this.shadowRoot = null;
         this.container = null;
@@ -16,38 +21,85 @@ class VirtualCursorEngine {
         this.hudIconEl = null;
         this.spotlightEl = null;
         this.dialogueContainer = null;
-        
+        this.hostEl = null;
+        this.lastHighlightedElement = null;
+        this.activeAskController = null;
+
         // State
-        this.currentX = window.innerWidth / 2;
-        this.currentY = window.innerHeight / 2;
+        const iw = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 1280;
+        const ih = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+        this.currentX = iw / 2;
+        this.currentY = ih / 2;
         this.isMounted = false;
         this.isAborted = false;
-        this.currentSpeed = 'normal'; // 'slow' | 'normal' | 'fast'
+        this.currentSpeed = options.speed || 'normal'; // 'slow' | 'normal' | 'fast'
+
+        if (!options?.forceNew && g) {
+            g.__atsVirtualCursorSingleton = this;
+        }
+    }
+
+    static getInstance(options = {}) {
+        const g = typeof window !== 'undefined' ? window : globalThis;
+        if (g && g.__atsVirtualCursorSingleton instanceof VirtualCursorEngine) {
+            return g.__atsVirtualCursorSingleton;
+        }
+        return new VirtualCursorEngine(options);
+    }
+
+    static cleanupAllCursors() {
+        if (typeof document === 'undefined') return;
+        const removeMatches = (root) => {
+            if (!root || typeof root.querySelectorAll !== 'function') return;
+            try {
+                const nodes = Array.from(root.querySelectorAll('[data-agent-virtual-cursor], #ats-agent-ghost-overlay') || []);
+                nodes.forEach((n) => {
+                    try { n.remove?.(); } catch (e) {}
+                });
+                const all = Array.from(root.querySelectorAll('*') || []);
+                for (const el of all) {
+                    if (el && el.shadowRoot && el.shadowRoot !== root) {
+                        removeMatches(el.shadowRoot);
+                    }
+                }
+            } catch (e) {}
+        };
+        removeMatches(document);
+        try {
+            const staleById = document.getElementById?.('ats-agent-ghost-overlay');
+            if (staleById) staleById.remove?.();
+        } catch (e) {}
     }
 
     /**
-     * Mount the overlay and cursor into the DOM
+     * Mount the overlay and cursor into the DOM (strict singleton + stale cursor cleanup)
      */
     mount() {
-        if (this.isMounted && document.getElementById(this.overlayId)) {
+        if (typeof document === 'undefined') return;
+        const existingValid = document.getElementById?.(this.overlayId);
+        const allMarkers = typeof document.querySelectorAll === 'function'
+            ? Array.from(document.querySelectorAll('[data-agent-virtual-cursor]') || [])
+            : [];
+        if (this.isMounted && existingValid && existingValid === this.hostEl && allMarkers.length <= 1) {
+            this.promoteToTopLayer();
             return;
         }
 
-        // Clean up any stale overlay
-        const existing = document.getElementById(this.overlayId);
-        if (existing) existing.remove();
+        // Remove any duplicate or stale cursor nodes across document and open Shadow DOM hosts
+        VirtualCursorEngine.cleanupAllCursors();
 
         const host = document.createElement('div');
         host.id = this.overlayId;
         try {
-            if (typeof host.setAttribute === 'function') host.setAttribute('popover', 'manual');
+            host.setAttribute?.('data-agent-virtual-cursor', 'true');
+            host.setAttribute?.('popover', 'manual');
         } catch (e) {}
         this.hostEl = host;
         this.shadowRoot = host.attachShadow({ mode: 'open' });
 
         // Inject styles
         const style = document.createElement('style');
-        style.textContent = window.VirtualCursorStyles || '';
+        style.textContent = (typeof window !== 'undefined' && window.VirtualCursorStyles) ? window.VirtualCursorStyles : '';
         this.shadowRoot.appendChild(style);
 
         // Inject HTML (Keep #dialogue-container outside .virtual-cursor so transform never traps fixed popups!)
@@ -74,14 +126,22 @@ class VirtualCursorEngine {
             </div>
         `;
 
-        // Mount interactive prompt container at ShadowRoot top level so position:fixed is strictly viewport-anchored
+        // Mount interactive prompt container at ShadowRoot top level with explicit viewport position:fixed
         this.dialogueContainer = document.createElement('div');
         this.dialogueContainer.id = 'dialogue-container';
         this.dialogueContainer.className = 'dialogue-layer';
+        if (this.dialogueContainer.style) {
+            this.dialogueContainer.style.position = 'fixed';
+            this.dialogueContainer.style.inset = '0';
+            this.dialogueContainer.style.width = '100vw';
+            this.dialogueContainer.style.height = '100vh';
+            this.dialogueContainer.style.zIndex = '2147483647';
+            this.dialogueContainer.style.pointerEvents = 'none';
+        }
 
         this.shadowRoot.appendChild(this.container);
         this.shadowRoot.appendChild(this.dialogueContainer);
-        document.documentElement.appendChild(host);
+        (document.documentElement || document.body)?.appendChild?.(host);
         this.promoteToTopLayer();
 
         // Cache elements
@@ -349,16 +409,18 @@ class VirtualCursorEngine {
     }
 
     /**
-     * Highlight element with a glowing spotlight box
+     * Highlight element with a glowing spotlight box and track last target for askUser centering
      */
     highlightElement(element) {
-        if (!this.spotlightEl || !element) return;
+        if (!element) return;
+        this.lastHighlightedElement = element;
+        if (!this.spotlightEl || typeof element.getBoundingClientRect !== 'function') return;
         const rect = element.getBoundingClientRect();
         this.spotlightEl.style.left = `${rect.left - 3}px`;
         this.spotlightEl.style.top = `${rect.top - 3}px`;
         this.spotlightEl.style.width = `${rect.width + 6}px`;
         this.spotlightEl.style.height = `${rect.height + 6}px`;
-        this.spotlightEl.classList.add('active');
+        this.spotlightEl.classList?.add?.('active');
     }
 
     /**
@@ -516,22 +578,94 @@ class VirtualCursorEngine {
     }
 
     /**
-     * Display an interactive in-page prompt when user preference is missing
+     * Display an interactive in-page prompt locked inside the current viewport
+     * and scroll the target input into view with a clear focus ring.
      */
-    async askUser(questionText, options = []) {
+    async askUser(questionText, options = [], askOpts = {}) {
         if (!this.isMounted) this.mount();
         this.promoteToTopLayer();
         this.playChime('prompt');
         this.setStatus(`Waiting for your input...`, '❓', 'asking');
 
+        const targetEl = askOpts?.targetElement || this.lastHighlightedElement || null;
+        let prevOutline = '';
+        let prevBoxShadow = '';
+        if (targetEl) {
+            try {
+                if (typeof targetEl.scrollIntoView === 'function') {
+                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+                    await this.sleep(160);
+                }
+                this.highlightElement(targetEl);
+                if (targetEl.style) {
+                    prevOutline = targetEl.style.outline || '';
+                    prevBoxShadow = targetEl.style.boxShadow || '';
+                    targetEl.style.outline = '2.5px solid #d97757';
+                    targetEl.style.boxShadow = '0 0 0 4px rgba(217, 119, 87, 0.25)';
+                }
+            } catch (e) {}
+        }
+
+        const restoreTargetHighlight = () => {
+            if (targetEl && targetEl.style) {
+                try {
+                    targetEl.style.outline = prevOutline;
+                    targetEl.style.boxShadow = prevBoxShadow;
+                } catch (e) {}
+            }
+        };
+
         return new Promise((resolve) => {
             if (!this.dialogueContainer) {
+                restoreTargetHighlight();
                 resolve(null);
                 return;
             }
 
+            if (this.dialogueContainer.style) {
+                this.dialogueContainer.style.position = 'fixed';
+                this.dialogueContainer.style.inset = '0';
+                this.dialogueContainer.style.zIndex = '2147483647';
+            }
+
             const card = document.createElement('div');
             card.className = 'agent-dialogue-card';
+
+            // Strictly lock card into current viewport via position:fixed (beside field or centered)
+            const vw = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 1280;
+            const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+            const cardW = Math.min(360, Math.max(260, vw - 32));
+            const cardH = 230;
+            if (card.style) {
+                card.style.position = 'fixed';
+                card.style.zIndex = '2147483647';
+                card.style.pointerEvents = 'auto';
+                card.style.width = `${cardW}px`;
+
+                let placed = false;
+                if (targetEl && typeof targetEl.getBoundingClientRect === 'function') {
+                    const r = targetEl.getBoundingClientRect();
+                    if (r && (r.width > 0 || r.height > 0) && r.bottom >= 0 && r.top <= vh) {
+                        const clampedLeft = Math.max(16, Math.min(vw - cardW - 16, r.right + 16 <= vw - cardW ? r.right + 16 : r.left));
+                        const belowTop = r.bottom + 14;
+                        const aboveTop = r.top - cardH - 14;
+                        const chosenTop = (belowTop + cardH <= vh - 16)
+                            ? belowTop
+                            : (aboveTop >= 16 ? aboveTop : Math.max(16, Math.min(vh - cardH - 16, Math.round((vh - cardH) / 2))));
+                        card.style.left = `${Math.round(clampedLeft)}px`;
+                        card.style.top = `${Math.round(chosenTop)}px`;
+                        card.style.right = 'auto';
+                        card.style.transform = 'none';
+                        placed = true;
+                    }
+                }
+                if (!placed) {
+                    card.style.left = `${Math.max(16, Math.round((vw - cardW) / 2))}px`;
+                    card.style.top = `${Math.max(16, Math.round((vh - cardH) / 2))}px`;
+                    card.style.right = 'auto';
+                    card.style.transform = 'none';
+                }
+            }
 
             const escapeHtml = (str) => String(str || '')
                 .replace(/&/g, '&amp;')
@@ -560,52 +694,74 @@ class VirtualCursorEngine {
             card.innerHTML = `
                 <div class="agent-dialogue-title">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#d97757" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>
-                    <span>Job Orbit • Question</span>
+                    <span>Job Orbit • Input Needed</span>
                 </div>
                 <div class="agent-dialogue-question">${escapeHtml(displayQ)}</div>
                 ${chipsHtml}
-                <input type="text" class="agent-dialogue-input" placeholder="Type your answer..." />
+                <input type="text" class="agent-dialogue-input" placeholder="Type your answer (leave empty & Resume to skip)..." />
                 <div class="agent-dialogue-actions">
-                    <button type="button" class="agent-dialogue-btn secondary" id="agent-skip-btn">Skip</button>
-                    <button type="button" class="agent-dialogue-btn primary" id="agent-submit-btn">Save & Continue</button>
+                    <button type="button" class="agent-dialogue-btn secondary" id="agent-skip-btn">⏭ Continue / Skip</button>
+                    <button type="button" class="agent-dialogue-btn primary" id="agent-submit-btn">▶ Save & Resume</button>
                 </div>
             `;
 
             this.dialogueContainer.innerHTML = '';
             this.dialogueContainer.appendChild(card);
 
-            const inputEl = card.querySelector('.agent-dialogue-input');
-            const submitBtn = card.querySelector('#agent-submit-btn');
-            const skipBtn = card.querySelector('#agent-skip-btn');
+            const inputEl = card.querySelector?.('.agent-dialogue-input');
+            const submitBtn = card.querySelector?.('#agent-submit-btn');
+            const skipBtn = card.querySelector?.('#agent-skip-btn');
+
+            let settled = false;
+            const finishPrompt = (val) => {
+                if (settled) return;
+                settled = true;
+                if (this.activeAskController && this.activeAskController._id === controller._id) {
+                    this.activeAskController = null;
+                }
+                restoreTargetHighlight();
+                try { card.remove?.(); } catch (e) {}
+                resolve(val);
+            };
+
+            const controller = {
+                _id: Date.now() + Math.random(),
+                getInputValue: () => (inputEl?.value ? String(inputEl.value).trim() : ''),
+                submitOrSkip: (explicitVal) => {
+                    const candidate = explicitVal !== undefined
+                        ? String(explicitVal || '').trim()
+                        : (inputEl?.value ? String(inputEl.value).trim() : '');
+                    finishPrompt(candidate || null);
+                },
+                skip: () => finishPrompt(null)
+            };
+            this.activeAskController = controller;
 
             // Handle chip clicks
-            card.querySelectorAll('.agent-dialogue-chip').forEach(chip => {
-                chip.addEventListener('click', () => {
+            card.querySelectorAll?.('.agent-dialogue-chip')?.forEach(chip => {
+                chip.addEventListener?.('click', () => {
                     const val = chip.getAttribute('data-val');
-                    card.remove();
-                    resolve(val);
+                    finishPrompt(val || null);
                 });
             });
 
-            // Handle submit
+            // Handle submit / resume (empty input safely continues & skips)
             const doSubmit = () => {
-                const val = inputEl.value.trim();
-                card.remove();
-                resolve(val || null);
+                const val = inputEl?.value ? String(inputEl.value).trim() : '';
+                finishPrompt(val || null);
             };
 
-            submitBtn.addEventListener('click', doSubmit);
-            inputEl.addEventListener('keydown', (e) => {
+            submitBtn?.addEventListener?.('click', doSubmit);
+            inputEl?.addEventListener?.('keydown', (e) => {
                 if (e.key === 'Enter') doSubmit();
             });
 
-            // Handle skip
-            skipBtn.addEventListener('click', () => {
-                card.remove();
-                resolve(null);
+            // Handle skip / continue
+            skipBtn?.addEventListener?.('click', () => {
+                finishPrompt(null);
             });
 
-            inputEl.focus();
+            inputEl?.focus?.();
         });
     }
 
@@ -713,14 +869,18 @@ class VirtualCursorEngine {
 
     abort() {
         this.isAborted = true;
+        if (this.activeAskController) {
+            try { this.activeAskController.skip(); } catch (e) {}
+            this.activeAskController = null;
+        }
         this.clearHighlight();
         if (this.hudEl) this.hudEl.classList.add('hidden');
     }
 
     unmount() {
         this.abort();
-        const existing = document.getElementById(this.overlayId);
-        if (existing) existing.remove();
+        VirtualCursorEngine.cleanupAllCursors();
+        this.hostEl = null;
         this.isMounted = false;
     }
 }

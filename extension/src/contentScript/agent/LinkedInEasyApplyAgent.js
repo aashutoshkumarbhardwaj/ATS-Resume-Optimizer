@@ -615,9 +615,15 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         const brain = orch.brain;
         const cursor = orch.cursor;
 
+        // Wire @eN semantic snapshot layer onto modal controls while preserving LinkedIn step logic
+        if (orch?.snapshotEngine && typeof orch.snapshotEngine.captureSnapshot === 'function') {
+            try { orch.snapshotEngine.captureSnapshot(modal); } catch (e) { }
+        }
+
         // 1. Radio Groups & Custom ARIA Radiogroups (Yes/No, Screening, Demographic Questions)
         const radioGroups = Array.from(modal.querySelectorAll('fieldset, [role="radiogroup"], .yes-no-group, .fb-dash-form-element[data-test-form-builder-radios]'));
         for (const group of radioGroups) {
+            if (typeof orch.waitIfPaused === 'function') await orch.waitIfPaused();
             if (!orch.isRunning) return;
             const radios = Array.from(group.querySelectorAll('input[type="radio"], [role="radio"], .yes-no-group button'));
             if (radios.length === 0) continue;
@@ -656,7 +662,9 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 /\brequired\b/i.test(question)
             );
             if (!chosenValue && isRequiredGroup && cursor && typeof cursor.askUser === 'function') {
-                const userAns = await cursor.askUser(question ? `${question} (*)` : 'Required Question (*)', options.slice(0, 8));
+                const userAns = (typeof orch.promptUserForField === 'function')
+                    ? await orch.promptUserForField(question ? `${question} (*)` : 'Required Question (*)', options.slice(0, 8), { label: question, element: radios[0], uid: radios[0]?.getAttribute?.('data-agent-uid') || '' })
+                    : await cursor.askUser(question ? `${question} (*)` : 'Required Question (*)', options.slice(0, 8));
                 if (userAns && String(userAns).trim() !== '') {
                     chosenValue = String(userAns).trim();
                     if (brain && typeof brain.saveToMemory === 'function') {
@@ -731,7 +739,10 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             return true;
         });
         for (const el of inputs) {
+            if (typeof orch.waitIfPaused === 'function') await orch.waitIfPaused();
             if (!orch.isRunning) return;
+            const elUid = el.getAttribute?.('data-agent-uid') || el.getAttribute?.('data-agent-id') || '';
+            if (elUid && orch.sessionSkippedUids?.has?.(elUid)) continue;
             const label = this.extractModalFieldLabel(el, modal);
 
             // Checkbox handling (Unfollow company / Terms)
@@ -837,10 +848,16 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                     const askChips = options.length > 0
                         ? options.slice(0, 8)
                         : (isCountryField ? ['India', 'United States', 'United Kingdom', 'Canada', 'Germany', 'Australia'] : []);
-                    const userChoice = await cursor.askUser(
-                        label ? `${label.replace(/[\*:]+/g, '').trim()} (*)` : 'Required Field (*)',
-                        askChips
-                    );
+                    const userChoice = (typeof orch.promptUserForField === 'function')
+                        ? await orch.promptUserForField(
+                            label ? `${label.replace(/[\*:]+/g, '').trim()} (*)` : 'Required Field (*)',
+                            askChips,
+                            { label, element: el, uid: elUid }
+                        )
+                        : await cursor.askUser(
+                            label ? `${label.replace(/[\*:]+/g, '').trim()} (*)` : 'Required Field (*)',
+                            askChips
+                        );
                     if (userChoice && String(userChoice).trim() !== '') {
                         val = String(userChoice).trim();
                         if (brain && typeof brain.saveToMemory === 'function') {

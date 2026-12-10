@@ -36,6 +36,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Tab 1 Controls
     const btnRunAutonomousAgent = document.getElementById('btnRunAutonomousAgent');
+    const btnPauseAgent = document.getElementById('btnPauseAgent');
+    const btnResumeAgent = document.getElementById('btnResumeAgent');
+    const btnContinueAgent = document.getElementById('btnContinueAgent');
     const btnFastAutofill = document.getElementById('btnFastAutofill');
     const btnStopAgent = document.getElementById('btnStopAgent');
     const btnRescanPage = document.getElementById('btnRescanPage');
@@ -111,6 +114,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const cfApiTokenInput = document.getElementById('cfApiTokenInput');
     const geminiApiKeyInput = document.getElementById('geminiApiKeyInput');
     const groqApiKeyInput = document.getElementById('groqApiKeyInput');
+    const settingEnhancedCompatibility = document.getElementById('settingEnhancedCompatibility');
     const btnSaveApiKeys = document.getElementById('btnSaveApiKeys');
     const qaCacheCount = document.getElementById('qaCacheCount');
     const btnClearAuditLogs = document.getElementById('btnClearAuditLogs');
@@ -196,6 +200,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'src/contentScript/QuestionExtractionEngine.js',
         'src/contentScript/BrowserAutomationModule.js',
         'src/contentScript/agent/UniversalFormScanner.js',
+        'src/contentScript/AccessibilitySnapshotEngine.js',
         'src/contentScript/ApplicationUnderstandingEngine.js',
         'src/contentScript/IntelligentFormFiller.js',
         'src/contentScript/floatingButtonManager.js',
@@ -221,6 +226,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'src/contentScript/agent/HumanBehaviorSimulator.js',
         'src/contentScript/agent/LinkedInEasyApplyAgent.js',
         'src/contentScript/agent/LinkedInJobQueueRunner.js',
+        'src/contentScript/UniversalActionExecutor.js',
         'src/contentScript/agent/AutonomousAgentOrchestrator.js',
         'src/contentScript/content-script.js'
     ];
@@ -385,7 +391,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    function updateProgressUI({ step, desc, stats, percent, isRunning, done } = {}) {
+    function updateProgressUI({ step, desc, stats, percent, isRunning, isPaused, state, done } = {}) {
         if (step && step !== 'stopped') {
             setStepState(step, desc);
         }
@@ -416,34 +422,43 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        if (isRunning === false || done) {
+        if (isRunning === false || done || state === 'STOPPED' || state === 'COMPLETED') {
             isAgentRunning = false;
             stopEtaTimer();
             if (agentLoaderSpinner) agentLoaderSpinner.style.display = 'none';
             if (agentEtaBadge && done) agentEtaBadge.textContent = step === 'stopped' ? 'Stopped' : 'Completed ✓';
             if (agentStatusBadge) {
-                agentStatusBadge.textContent = 'Idle';
+                agentStatusBadge.textContent = state === 'STOPPED' ? 'Stopped' : 'Idle';
                 agentStatusBadge.className = 'badge-pill status-idle';
             }
             if (btnRunAutonomousAgent) {
                 btnRunAutonomousAgent.disabled = false;
                 btnRunAutonomousAgent.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Run Autonomous Agent`;
             }
-        } else if (isRunning === true) {
+            if (btnPauseAgent) btnPauseAgent.disabled = true;
+            if (btnResumeAgent) btnResumeAgent.disabled = true;
+            if (btnContinueAgent) btnContinueAgent.disabled = true;
+        } else if (isRunning === true || state === 'RUNNING' || state === 'PAUSED_MANUAL' || state === 'PAUSED_WAITING_FOR_USER') {
+            const pausedNow = Boolean(isPaused || state === 'PAUSED_MANUAL' || state === 'PAUSED_WAITING_FOR_USER');
             if (!isAgentRunning) {
                 agentRunStartedAt = Date.now();
                 startEtaTimer();
             }
             isAgentRunning = true;
-            if (agentLoaderSpinner) agentLoaderSpinner.style.display = 'inline-block';
+            if (agentLoaderSpinner) agentLoaderSpinner.style.display = pausedNow ? 'none' : 'inline-block';
             if (agentStatusBadge) {
-                agentStatusBadge.textContent = 'Running';
-                agentStatusBadge.className = 'badge-pill status-running';
+                agentStatusBadge.textContent = state === 'PAUSED_WAITING_FOR_USER' ? 'Waiting for Input' : (pausedNow ? 'Paused' : 'Running');
+                agentStatusBadge.className = pausedNow ? 'badge-pill status-idle' : 'badge-pill status-running';
             }
             if (btnRunAutonomousAgent) {
                 btnRunAutonomousAgent.disabled = true;
-                btnRunAutonomousAgent.innerHTML = `<span class="claude-spinner-white"></span> Running Agent...`;
+                btnRunAutonomousAgent.innerHTML = pausedNow
+                    ? `⏸ Agent Paused`
+                    : `<span class="claude-spinner-white"></span> Running Agent...`;
             }
+            if (btnPauseAgent) btnPauseAgent.disabled = pausedNow;
+            if (btnResumeAgent) btnResumeAgent.disabled = !pausedNow;
+            if (btnContinueAgent) btnContinueAgent.disabled = !pausedNow;
         }
     }
 
@@ -569,6 +584,39 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
     });
+
+    if (btnPauseAgent) {
+        btnPauseAgent.addEventListener('click', async () => {
+            const tab = await getActiveTab();
+            if (!tab || !tab.id) return;
+            chrome.tabs.sendMessage(tab.id, { type: 'PAUSE_AGENT' }, () => {
+                updateProgressUI({ isRunning: true, isPaused: true, state: 'PAUSED_MANUAL', desc: 'Paused by user' });
+                appendLog('⏸ Agent paused.', 'info');
+            });
+        });
+    }
+
+    if (btnResumeAgent) {
+        btnResumeAgent.addEventListener('click', async () => {
+            const tab = await getActiveTab();
+            if (!tab || !tab.id) return;
+            chrome.tabs.sendMessage(tab.id, { type: 'RESUME_AGENT' }, () => {
+                updateProgressUI({ isRunning: true, isPaused: false, state: 'RUNNING', desc: 'Resuming agent...' });
+                appendLog('▶ Agent resumed.', 'info');
+            });
+        });
+    }
+
+    if (btnContinueAgent) {
+        btnContinueAgent.addEventListener('click', async () => {
+            const tab = await getActiveTab();
+            if (!tab || !tab.id) return;
+            chrome.tabs.sendMessage(tab.id, { type: 'CONTINUE_AGENT' }, () => {
+                updateProgressUI({ isRunning: true, isPaused: false, state: 'RUNNING', desc: 'Skipped field, continuing...' });
+                appendLog('⏭ Skipped current question and continuing.', 'info');
+            });
+        });
+    }
 
     btnStopAgent.addEventListener('click', async () => {
         const tab = await getActiveTab();
@@ -1580,7 +1628,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             state: (document.getElementById('profState')?.value || '').trim(),
             zip: (document.getElementById('profZip')?.value || '').trim(),
             postal_code: (document.getElementById('profZip')?.value || '').trim(),
-            country: (document.getElementById('profCountry')?.value || 'United States').trim(),
+            country: (document.getElementById('profCountry')?.value || '').trim(),
             linkedin: (document.getElementById('profLinkedIn')?.value || '').trim(),
             github: (document.getElementById('profGitHub')?.value || '').trim(),
             portfolio: (document.getElementById('profPortfolio')?.value || '').trim(),
@@ -1612,10 +1660,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             expectedSalary: (document.getElementById('profSalary')?.value || '').trim(),
             salary: (document.getElementById('profSalary')?.value || '').trim(),
             willing_to_relocate: document.getElementById('profRelocate')?.value || 'Yes',
-            gender: document.getElementById('profGender')?.value || 'Male',
+            gender: document.getElementById('profGender')?.value || '',
             veteran_status: document.getElementById('profVeteran')?.value || 'I am not a protected veteran',
             disability_status: document.getElementById('profDisability')?.value || 'No, I do not have a disability',
             race_ethnicity: document.getElementById('profEthnicity')?.value || 'Decline to Self-Identify',
+            user_confirmed: true,
+            gender_user_confirmed: Boolean((document.getElementById('profGender')?.value || '').trim()),
+            country_user_confirmed: Boolean((document.getElementById('profCountry')?.value || '').trim()),
             customFields: Object.assign({}, currentProfile.customFields || {})
         };
 
@@ -1626,6 +1677,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         await chrome.storage.local.set({
             autofillProfile: currentProfile,
             userProfile: currentProfile,
+            activePersona: currentProfile,
             profile: currentProfile
         });
         if (chrome.storage.sync) {
@@ -1972,7 +2024,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 6. SETTINGS & CLOUD SYNC
     // ──────────────────────────────────────────────────────────────────────────
     async function loadSettings() {
-        const data = await chrome.storage.local.get(['jobOrbitSession', 'geminiApiKey', 'groqApiKey', 'llmProvider']);
+        const data = await chrome.storage.local.get(['jobOrbitSession', 'geminiApiKey', 'groqApiKey', 'llmProvider', 'enhancedCompatibilityMode']);
         if (data.jobOrbitSession && data.jobOrbitSession.token) {
             joborbitSyncStatusBadge.textContent = 'Connected';
             joborbitSyncStatusBadge.className = 'badge-pill status-running';
@@ -1985,6 +2037,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (data.geminiApiKey) geminiApiKeyInput.value = data.geminiApiKey;
         if (data.groqApiKey) groqApiKeyInput.value = data.groqApiKey;
         if (data.llmProvider) llmProviderSelect.value = data.llmProvider;
+        if (settingEnhancedCompatibility) {
+            settingEnhancedCompatibility.checked = data.enhancedCompatibilityMode === true;
+        }
 
         // Display cached responses count
         if (qaCacheCount) {
@@ -1993,12 +2048,32 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    if (settingEnhancedCompatibility) {
+        settingEnhancedCompatibility.addEventListener('change', async () => {
+            let enabled = Boolean(settingEnhancedCompatibility.checked);
+            if (enabled && typeof chrome !== 'undefined' && chrome.permissions?.request) {
+                try {
+                    const granted = await new Promise((resolve) => {
+                        chrome.permissions.request({ permissions: ['debugger'] }, (ok) => resolve(Boolean(ok)));
+                    });
+                    if (!granted) {
+                        enabled = false;
+                        settingEnhancedCompatibility.checked = false;
+                    }
+                } catch (e) {}
+            }
+            await chrome.storage.local.set({ enhancedCompatibilityMode: enabled });
+            appendLog(`Enhanced Compatibility Mode (CDP + Vision) ${enabled ? 'enabled' : 'disabled'}.`, 'info');
+        });
+    }
+
     btnSaveApiKeys.addEventListener('click', async () => {
         const cfWorkerUrl = cfWorkerUrlInput ? cfWorkerUrlInput.value.trim() : '';
         const cfApiToken = cfApiTokenInput ? cfApiTokenInput.value.trim() : '';
         const geminiKey = geminiApiKeyInput.value.trim();
         const groqKey = groqApiKeyInput.value.trim();
         const provider = llmProviderSelect.value;
+        const enhancedCompat = settingEnhancedCompatibility ? Boolean(settingEnhancedCompatibility.checked) : false;
 
         await chrome.storage.local.set({
             cfWorkerUrl,
@@ -2008,7 +2083,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             geminiApiKey: geminiKey,
             groqApiKey: groqKey,
             llmProvider: provider,
-            ai_agent_provider: provider
+            ai_agent_provider: provider,
+            enhancedCompatibilityMode: enhancedCompat
         });
         btnSaveApiKeys.textContent = 'Saved!';
         setTimeout(() => btnSaveApiKeys.textContent = 'Save API Configuration', 1500);

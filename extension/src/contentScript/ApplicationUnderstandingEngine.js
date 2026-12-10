@@ -16,6 +16,15 @@ class ApplicationUnderstandingEngine {
             (typeof UniversalFormScanner !== 'undefined' ? UniversalFormScanner : null) ||
             (typeof require === 'function' ? (() => { try { return require('./agent/UniversalFormScanner.js').UniversalFormScanner; } catch (e) { return null; } })() : null);
         this.scanner = ScannerCls ? new ScannerCls() : null;
+        const SnapshotCls = (typeof window !== 'undefined' && window.AccessibilitySnapshotEngine) ||
+            (typeof AccessibilitySnapshotEngine !== 'undefined' ? AccessibilitySnapshotEngine : null) ||
+            (typeof require === 'function' ? (() => { try { return require('./AccessibilitySnapshotEngine.js').AccessibilitySnapshotEngine; } catch (e) { return null; } })() : null);
+        this.snapshotEngine = SnapshotCls ? new SnapshotCls() : null;
+    }
+
+    getAccessibilitySnapshot(rootNode = (typeof document !== 'undefined' ? document : null), options = {}) {
+        if (!this.snapshotEngine) return { snapshotId: 'snap_none', nodes: [], text: '', refCount: 0 };
+        return this.snapshotEngine.captureSnapshot(rootNode, options);
     }
 
     /**

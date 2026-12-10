@@ -359,10 +359,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 throw new Error('AutonomousAgentOrchestrator class not found. Please reload the webpage (Ctrl+R / Cmd+R).');
             }
             const orchestrator = new OrchestratorClass();
+            window.__autonomousAgentOrchestratorInstance = orchestrator;
+            if (window.__unifiedAutofillButtonInstance) {
+                window.__unifiedAutofillButtonInstance.activeOrchestrator = orchestrator;
+                window.__unifiedAutofillButtonInstance.setRunningState(true);
+            }
             orchestrator.start({ mode: 'autonomous', visualAgent: true, profile: request.profile }).then(result => {
+                if (window.__unifiedAutofillButtonInstance) {
+                    window.__unifiedAutofillButtonInstance.setRunningState(false);
+                }
                 sendResponse({ success: true, result });
             }).catch(err => {
                 console.error('[Content] ❌ Agent run error:', err);
+                if (window.__unifiedAutofillButtonInstance) {
+                    window.__unifiedAutofillButtonInstance.setRunningState(false);
+                }
                 sendResponse({ success: false, error: err.message });
             });
             return true; // Keep channel open for async response
@@ -393,6 +404,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 sendResponse({ success: false, error: 'Orchestrator not available' });
             }
         }
+        return true;
+    } else if (request.type === 'PAUSE_AGENT') {
+        const instance = window.__autonomousAgentOrchestratorInstance;
+        if (instance && typeof instance.pause === 'function') instance.pause();
+        sendResponse({ success: true, state: instance?.state || 'IDLE' });
+        return true;
+    } else if (request.type === 'RESUME_AGENT') {
+        const instance = window.__autonomousAgentOrchestratorInstance;
+        if (instance && typeof instance.resume === 'function') instance.resume(request.value);
+        sendResponse({ success: true, state: instance?.state || 'IDLE' });
+        return true;
+    } else if (request.type === 'CONTINUE_AGENT' || request.type === 'SKIP_AGENT_FIELD') {
+        const instance = window.__autonomousAgentOrchestratorInstance;
+        if (instance && typeof instance.continueOrSkip === 'function') instance.continueOrSkip();
+        sendResponse({ success: true, state: instance?.state || 'IDLE' });
         return true;
     } else if (request.type === 'AGENT_SESSION_STOP') {
         console.log('[Content] ⏹ Received AGENT_SESSION_STOP signal...');
@@ -515,7 +541,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         sendResponse({
             success: true,
             isRunning: instance ? !!instance.isRunning : false,
+            isPaused: instance ? !!instance.isPaused : false,
             state: instance ? instance.state : 'IDLE',
+            waitingField: instance?.currentWaitingField ? { label: instance.currentWaitingField.label || '', uid: instance.currentWaitingField.uid || '' } : null,
             stats: instance ? instance.stats : { filled: 0, skipped: 0, failed: 0, total: 0 }
         });
         return true;

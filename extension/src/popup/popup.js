@@ -3298,13 +3298,15 @@ async function loadSettings() {
             'ai_agent_provider',
             'gemini_api_key',
             'groq_api_key',
-            'agent_speed'
+            'agent_speed',
+            'enhancedCompatibilityMode'
         ], resolve);
     });
     
     if (document.getElementById('autoStartAutofill')) document.getElementById('autoStartAutofill').checked = result.autoStartAutofill !== false;
     if (document.getElementById('showFloatingButton')) document.getElementById('showFloatingButton').checked = result.showFloatingButton !== false;
     if (document.getElementById('enableNotifications')) document.getElementById('enableNotifications').checked = result.enableNotifications !== false;
+    if (document.getElementById('settingEnhancedCompatibility')) document.getElementById('settingEnhancedCompatibility').checked = result.enhancedCompatibilityMode === true;
     
     // AI Agent settings
     const visualAgentEl = document.getElementById('enableVisualAgent');
@@ -3342,6 +3344,7 @@ function saveSettings() {
         showFloatingButton: document.getElementById('showFloatingButton')?.checked ?? true,
         enableNotifications: document.getElementById('enableNotifications')?.checked ?? true,
         enableVisualAgent: document.getElementById('enableVisualAgent')?.checked ?? true,
+        enhancedCompatibilityMode: document.getElementById('settingEnhancedCompatibility')?.checked ?? false,
         ai_agent_provider: document.getElementById('agentProviderSelect')?.value || 'gemini',
         gemini_api_key: document.getElementById('geminiApiKeyInput')?.value?.trim() || '',
         groq_api_key: document.getElementById('groqApiKeyInput')?.value?.trim() || '',
@@ -3455,6 +3458,19 @@ function setupSettingsListeners() {
             elem.addEventListener('change', saveSettings);
         }
     });
+
+    const compatEl = document.getElementById('settingEnhancedCompatibility');
+    if (compatEl) {
+        compatEl.addEventListener('change', async () => {
+            if (compatEl.checked && typeof chrome !== 'undefined' && chrome.permissions?.request) {
+                try {
+                    const ok = await new Promise((r) => chrome.permissions.request({ permissions: ['debugger'] }, (g) => r(Boolean(g))));
+                    if (!ok) compatEl.checked = false;
+                } catch (e) {}
+            }
+            saveSettings();
+        });
+    }
 
     const agentProviderSelect = document.getElementById('agentProviderSelect');
     if (agentProviderSelect) {
@@ -4544,6 +4560,7 @@ function initAgentTriggerHandlers() {
                 'src/contentScript/QuestionExtractionEngine.js',
                 'src/contentScript/BrowserAutomationModule.js',
                 'src/contentScript/agent/UniversalFormScanner.js',
+                'src/contentScript/AccessibilitySnapshotEngine.js',
                 'src/contentScript/ApplicationUnderstandingEngine.js',
                 'src/contentScript/IntelligentFormFiller.js',
                 'src/contentScript/floatingButtonManager.js',
@@ -4556,6 +4573,7 @@ function initAgentTriggerHandlers() {
                 'src/contentScript/agent/HumanBehaviorSimulator.js',
                 'src/contentScript/agent/LinkedInEasyApplyAgent.js',
                 'src/contentScript/agent/LinkedInJobQueueRunner.js',
+                'src/contentScript/UniversalActionExecutor.js',
                 'src/contentScript/agent/AutonomousAgentOrchestrator.js',
                 'src/contentScript/content-script.js'
             ];

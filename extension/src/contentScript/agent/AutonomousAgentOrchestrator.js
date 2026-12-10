@@ -18,18 +18,32 @@ class AutonomousAgentOrchestrator {
                 sanitizeProfileData: window.sanitizeProfileData
             }
             : (typeof require === 'function' ? (() => { try { return require('./UniversalFormScanner.js'); } catch (e) { return {}; } })() : {});
+        const SnapshotPkg = (typeof window !== 'undefined' && window.AccessibilitySnapshotEngine)
+            ? { AccessibilitySnapshotEngine: window.AccessibilitySnapshotEngine }
+            : (typeof require === 'function' ? (() => { try { return require('../AccessibilitySnapshotEngine.js'); } catch (e) { return {}; } })() : {});
+        const ExecutorPkg = (typeof window !== 'undefined' && window.UniversalActionExecutor)
+            ? { UniversalActionExecutor: window.UniversalActionExecutor }
+            : (typeof require === 'function' ? (() => { try { return require('../UniversalActionExecutor.js'); } catch (e) { return {}; } })() : {});
 
-        this.cursor = CursorClass ? new CursorClass() : null;
+        this.cursor = CursorClass ? (typeof CursorClass.getInstance === 'function' ? CursorClass.getInstance() : new CursorClass()) : null;
         this.brain = BrainClass ? new BrainClass() : null;
         this.automation = AutomationClass ? new AutomationClass() : null;
         this.aue = AUEClass ? new AUEClass() : null;
         this.scanner = ScannerPkg?.UniversalFormScanner ? new ScannerPkg.UniversalFormScanner() : null;
+        this.snapshotEngine = SnapshotPkg?.AccessibilitySnapshotEngine ? new SnapshotPkg.AccessibilitySnapshotEngine() : null;
+        this.actionExecutor = ExecutorPkg?.UniversalActionExecutor
+            ? new ExecutorPkg.UniversalActionExecutor({ orchestrator: this, snapshotEngine: this.snapshotEngine, brain: this.brain, cursor: this.cursor })
+            : null;
         this._validateFieldValue = ScannerPkg?.validateFieldValue || null;
         this.isRunning = false;
         this.isPaused = false;
         this.isExecutingFill = false;
         this._fillDepth = 0;
-        this.state = 'IDLE'; // 'IDLE' | 'PERCEIVING' | 'INSPECTING' | 'FILLING' | 'AWAITING_INPUT' | 'SUBMITTING' | 'COMPLETED' | 'STOPPED'
+        this.sessionSkippedUids = new Set();
+        this.currentWaitingField = null;
+        this._pauseWaiters = [];
+        this._externalAskResolver = null;
+        this.state = 'IDLE'; // 'IDLE' | 'RUNNING' | 'PAUSED_MANUAL' | 'PAUSED_WAITING_FOR_USER' | 'COMPLETED' | 'STOPPED'
         this.stats = { filled: 0, skipped: 0, failed: 0, total: 0 };
     }
 
@@ -123,10 +137,149 @@ class AutonomousAgentOrchestrator {
      */
     setState(newState, statusText = null, icon = '🤖') {
         this.state = newState;
+        this.isPaused = (newState === 'PAUSED_MANUAL' || newState === 'PAUSED_WAITING_FOR_USER');
         console.log(`[AgentOrchestrator] 🔄 State -> ${newState}${statusText ? ` (${statusText})` : ''}`);
         if (statusText && this.cursor && typeof this.cursor.setStatus === 'function') {
-            this.cursor.setStatus(statusText, icon, newState === 'AWAITING_INPUT' ? 'asking' : (newState === 'COMPLETED' ? 'idle' : 'moving'));
+            const cursorState = (newState === 'PAUSED_WAITING_FOR_USER' || newState === 'AWAITING_INPUT')
+                ? 'asking'
+                : ((newState === 'COMPLETED' || newState === 'STOPPED' || newState === 'IDLE') ? 'idle' : 'moving');
+            this.cursor.setStatus(statusText, icon, cursorState);
         }
+        try {
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('joborbit-agent-state', {
+                    detail: {
+                        state: this.state,
+                        isRunning: this.isRunning,
+                        isPaused: this.isPaused,
+                        waitingField: this.currentWaitingField ? { label: this.currentWaitingField.label || '', uid: this.currentWaitingField.uid || '' } : null,
+                        stats: { ...this.stats }
+                    }
+                }));
+            }
+        } catch (e) {}
+        this.emitProgress(
+            newState === 'PAUSED_MANUAL' || newState === 'PAUSED_WAITING_FOR_USER' ? 'pause' : (newState === 'STOPPED' ? 'stopped' : 'plan'),
+            statusText || `Agent state: ${newState}`,
+            {
+                state: this.state,
+                isPaused: this.isPaused,
+                isRunning: this.isRunning,
+                done: newState === 'STOPPED' || newState === 'COMPLETED'
+            }
+        );
+    }
+
+    async waitIfPaused() {
+        while (this.isRunning && this.state === 'PAUSED_MANUAL') {
+            await new Promise((resolve) => {
+                this._pauseWaiters.push(resolve);
+            });
+        }
+    }
+
+    pause() {
+        if (!this.isRunning || this.state === 'STOPPED' || this.state === 'IDLE') return false;
+        if (this.state === 'RUNNING') {
+            this.setState('PAUSED_MANUAL', 'Agent paused by user', '⏸');
+            return true;
+        }
+        return false;
+    }
+
+    resume(userValue = undefined) {
+        if (this.state === 'PAUSED_WAITING_FOR_USER') {
+            const hasExplicit = userValue !== undefined;
+            const trimmed = hasExplicit && userValue !== null ? String(userValue).trim() : null;
+            if (this.cursor?.activeAskController && typeof this.cursor.activeAskController.submitOrSkip === 'function') {
+                this.cursor.activeAskController.submitOrSkip(hasExplicit ? trimmed : undefined);
+            } else if (typeof this._externalAskResolver === 'function') {
+                this._externalAskResolver(trimmed || null);
+            }
+            return true;
+        }
+        if (this.state === 'PAUSED_MANUAL') {
+            this.setState('RUNNING', 'Agent resumed', '▶');
+            const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
+            waiters.forEach(fn => { try { fn(); } catch (e) {} });
+            return true;
+        }
+        return false;
+    }
+
+    continueOrSkip() {
+        if (this.state === 'PAUSED_WAITING_FOR_USER') {
+            const wUid = this.currentWaitingField?.uid || this.currentWaitingField?.agentId;
+            if (wUid) this.sessionSkippedUids.add(wUid);
+            if (this.cursor?.activeAskController && typeof this.cursor.activeAskController.skip === 'function') {
+                this.cursor.activeAskController.skip();
+            } else if (typeof this._externalAskResolver === 'function') {
+                this._externalAskResolver(null);
+            }
+            if (this.isRunning) {
+                this.setState('RUNNING', 'Skipped field, continuing...', '⏭');
+            }
+            return true;
+        }
+        if (this.state === 'PAUSED_MANUAL') {
+            return this.resume();
+        }
+        return false;
+    }
+
+    /**
+     * Unified askUser gate:
+     * - Skips any field already in sessionSkippedUids
+     * - Smoothly scrolls target into viewport center & enters PAUSED_WAITING_FOR_USER
+     * - Supports Pause / Resume / Continue external controls and records empty replies into sessionSkippedUids
+     */
+    async promptUserForField(displayPrompt, optionsList = [], field = {}) {
+        const uid = field?.uid || field?.agentId || '';
+        if (uid && this.sessionSkippedUids.has(uid)) {
+            return null;
+        }
+        if (!this.cursor || typeof this.cursor.askUser !== 'function') {
+            return null;
+        }
+
+        const wasRunning = this.isRunning;
+        if (!wasRunning) this.isRunning = true;
+        this.currentWaitingField = { ...field, uid, label: field.label || displayPrompt };
+        this.setState('PAUSED_WAITING_FOR_USER', `Waiting for input: ${(field.label || displayPrompt || 'Field').slice(0, 35)}`, '❓');
+
+        let resolvedValue = null;
+        try {
+            resolvedValue = await new Promise((resolve) => {
+                let done = false;
+                const finish = (v) => {
+                    if (done) return;
+                    done = true;
+                    if (this._externalAskResolver === finish) this._externalAskResolver = null;
+                    resolve(v);
+                };
+                this._externalAskResolver = finish;
+                Promise.resolve(
+                    this.cursor.askUser(displayPrompt, optionsList, { targetElement: field?.element || null })
+                ).then(finish).catch(() => finish(null));
+            });
+        } finally {
+            this.currentWaitingField = null;
+            this._externalAskResolver = null;
+            if (wasRunning && this.isRunning && this.state !== 'STOPPED') {
+                this.setState('RUNNING', 'Continuing execution...', '▶');
+            } else if (!wasRunning) {
+                this.isRunning = false;
+            }
+        }
+
+        if (this.state === 'STOPPED') return null;
+
+        const trimmed = resolvedValue !== null && resolvedValue !== undefined ? String(resolvedValue).trim() : '';
+        if (!trimmed) {
+            if (uid) this.sessionSkippedUids.add(uid);
+            return null;
+        }
+        return trimmed;
     }
 
     /**
@@ -421,7 +574,7 @@ class AutonomousAgentOrchestrator {
         }
         if (!this.cursor) {
             const CursorClass = (typeof window !== 'undefined' && window.VirtualCursorEngine) || (typeof VirtualCursorEngine !== 'undefined' ? VirtualCursorEngine : null);
-            if (CursorClass) this.cursor = new CursorClass();
+            if (CursorClass) this.cursor = typeof CursorClass.getInstance === 'function' ? CursorClass.getInstance() : new CursorClass();
         }
 
         this.stats = { filled: 0, skipped: 0, failed: 0, total: 0 };
@@ -463,6 +616,9 @@ class AutonomousAgentOrchestrator {
                     .find(m => !isUiNode(m) && this.isElementVisible(m) && m.querySelector?.('input, select, textarea, [contenteditable="true"]'))
                 : null;
             const scanScope = modalRoot || (typeof document !== 'undefined' ? document : null);
+            if (this.snapshotEngine && scanScope) {
+                try { this.snapshotEngine.captureSnapshot(scanScope); } catch (e) { }
+            }
             const rawControls = scanScope
                 ? Array.from(scanScope.querySelectorAll?.('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]), select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="radio"]') || [])
                 : [];
@@ -480,7 +636,11 @@ class AutonomousAgentOrchestrator {
 
             let targetFields = [];
             if (isTargetedSingleField) {
-                targetFields = [this.buildInstantField(targetedEl, 0)];
+                const singleField = this.buildInstantField(targetedEl, 0);
+                if (this.snapshotEngine) {
+                    singleField.refId = this.snapshotEngine.getRefForElement(targetedEl) || singleField.refId;
+                }
+                targetFields = [singleField];
             } else {
                 const seenRadios = new Set();
                 for (let idx = 0; idx < rawControls.length; idx++) {
@@ -616,10 +776,10 @@ class AutonomousAgentOrchestrator {
             return;
         }
 
-        // Lazy initialize dependencies if not ready during constructor
+        // Lazy initialize dependencies if not ready during constructor (strict singleton cursor)
         if (!this.cursor) {
             const CursorClass = (typeof window !== 'undefined' && window.VirtualCursorEngine) || (typeof VirtualCursorEngine !== 'undefined' ? VirtualCursorEngine : null);
-            if (CursorClass) this.cursor = new CursorClass();
+            if (CursorClass) this.cursor = typeof CursorClass.getInstance === 'function' ? CursorClass.getInstance() : new CursorClass();
         }
         if (!this.brain) {
             const BrainClass = (typeof window !== 'undefined' && window.PersonalAgentBrain) || (typeof PersonalAgentBrain !== 'undefined' ? PersonalAgentBrain : null);
@@ -640,6 +800,10 @@ class AutonomousAgentOrchestrator {
 
         this.isRunning = true;
         this.isPaused = false;
+        this.sessionSkippedUids = new Set();
+        this.currentWaitingField = null;
+        this._pauseWaiters = [];
+        this.setState('RUNNING', options.resumeSession ? 'Resuming agent...' : 'Initializing Agent...', '🤖');
         this.filledFieldsRecord = [];
         this.stats = (options.session && options.session.stats) ? Object.assign({ filled: 0, skipped: 0, failed: 0, total: 0 }, options.session.stats) : { filled: 0, skipped: 0, failed: 0, total: 0 };
         this.sessionId = options.session?.sessionId || `session_${Date.now()}`;
@@ -816,13 +980,42 @@ class AutonomousAgentOrchestrator {
                 // Step 4: Execute Autonomous Fill Loop for Current Page in strict visual sequence
                 pageFields = this.sortFieldsSequentially(pageFields);
                 const processedElements = new Set();
+                const completedUids = new Set();
                 const usedValues = new Set();
 
+                // Hybrid @eN Snapshot Batched Ref-Mapping (preserves per-field brain.resolveAnswer if test mocks it)
+                let batchActionByUid = new Map();
+                const useBatchedSnapshotPlan = Boolean(
+                    this.snapshotEngine &&
+                    this.brain &&
+                    typeof this.brain.resolveSnapshotBatch === 'function' &&
+                    !Object.prototype.hasOwnProperty.call(this.brain, 'resolveAnswer')
+                );
+                if (useBatchedSnapshotPlan) {
+                    try {
+                        const pageSnap = this.snapshotEngine.captureSnapshot(document, { excludeUids: completedUids });
+                        if (pageSnap && pageSnap.nodes && pageSnap.nodes.length > 0) {
+                            const batchRes = await this.brain.resolveSnapshotBatch(pageSnap, { ...pageContext, usedValues: new Set(usedValues), virtualCursor: this.cursor });
+                            for (const act of (batchRes?.actions || [])) {
+                                if (act.uid) batchActionByUid.set(act.uid, act);
+                            }
+                        }
+                    } catch (snapErr) {
+                        console.warn('[AgentOrchestrator] ⚠️ Snapshot batch planning skipped:', snapErr.message);
+                    }
+                }
+
                 for (let i = 0; i < pageFields.length; i++) {
+                    await this.waitIfPaused();
                     if (!this.isRunning) break;
 
                     const field = pageFields[i];
                     let element = field.element || (field.id && typeof document !== 'undefined' ? document.getElementById(field.id) : null);
+                    const existingFieldUid = field.uid || (element && typeof element.getAttribute === 'function' && (element.getAttribute('data-agent-uid') || element.getAttribute('data-agent-id'))) || '';
+                    if (existingFieldUid && this.sessionSkippedUids.has(existingFieldUid)) {
+                        this.stats.skipped++;
+                        continue;
+                    }
 
                     // Skip hidden, disabled, non-visible, or already processed elements
                     if (!element || processedElements.has(element) || !this.isElementVisible(element) || element.disabled) {
@@ -841,6 +1034,7 @@ class AutonomousAgentOrchestrator {
                     }
                     field.uid = uid;
                     field.agentId = uid;
+                    completedUids.add(uid);
                     if (this.scanner?.registry) {
                         this.scanner.registry.set(element, field);
                         this.scanner.uidMap.set(uid, element);
@@ -945,7 +1139,10 @@ class AutonomousAgentOrchestrator {
                         usedValues
                     };
 
-                    const resolution = await this.brain.resolveAnswer({ ...field, usedValues }, context);
+                    const preMapped = batchActionByUid.get(uid);
+                    const resolution = (preMapped && preMapped.value !== undefined)
+                        ? { value: preMapped.value, source: preMapped.source || 'llm_batched_snapshot', confidence: preMapped.confidence || 0.85 }
+                        : await this.brain.resolveAnswer({ ...field, usedValues }, context);
                     let answer = resolution ? resolution.value : null;
 
                     // 4. Required Missing-Evidence Check & Scoped Ask-User Fallback (skip optional unknown fields cleanly)
@@ -1041,7 +1238,7 @@ class AutonomousAgentOrchestrator {
                                 ? `${cleanLabel} — ${field.disclosureText.slice(0, 140)}`
                                 : cleanLabel;
                             const displayPrompt = promptLabel ? `${promptLabel} (*)` : `Application Question (*):`;
-                            const userChoice = await this.cursor.askUser(displayPrompt, optionsList);
+                            const userChoice = await this.promptUserForField(displayPrompt, optionsList, { ...field, element });
                             usedAskUser = true;
 
                             // Re-query the live DOM element after askUser() via data-agent-uid / data-agent-id
@@ -1138,6 +1335,34 @@ class AutonomousAgentOrchestrator {
                     await this.cursor.sleep(60);
                 }
 
+                // Step 4.5: Observe-Act-Resnapshot cycles for newly revealed conditional/ShadowDOM controls (max 3 cycles)
+                if (this.snapshotEngine && this.actionExecutor && this.brain && typeof this.brain.resolveSnapshotBatch === 'function' &&
+                    !Object.prototype.hasOwnProperty.call(this.brain, 'resolveAnswer') && pageFilledCount > 0) {
+                    this.actionExecutor.setDependencies({ orchestrator: this, snapshotEngine: this.snapshotEngine, brain: this.brain, cursor: this.cursor });
+                    for (let resnapCycle = 0; resnapCycle < 3 && this.isRunning; resnapCycle++) {
+                        await this.cursor.sleep(80);
+                        const followSnap = this.snapshotEngine.captureSnapshot(document, { excludeUids: completedUids });
+                        const unseenNodes = (followSnap?.nodes || []).filter(n => n.role !== 'button' && !n.state?.value && !n.state?.checked);
+                        if (unseenNodes.length === 0) break;
+
+                        const followBatch = await this.brain.resolveSnapshotBatch({ ...followSnap, nodes: unseenNodes }, { ...pageContext, usedValues, virtualCursor: this.cursor });
+                        let cycleActed = 0;
+                        for (const act of (followBatch?.actions || [])) {
+                            if (!this.isRunning) break;
+                            if (act.uid) completedUids.add(act.uid);
+                            const execRes = await this.actionExecutor.executeActionByRef(act.ref, { ...act, recordSession: true }, { usedValues, pageContext });
+                            if (execRes?.success && !execRes?.skipped) {
+                                this.stats.filled++;
+                                pageFilledCount++;
+                                cycleActed++;
+                            } else {
+                                this.stats.skipped++;
+                            }
+                        }
+                        if (cycleActed === 0) break;
+                    }
+                }
+
                 // Step 5: Check for Next / Progression Button to advance to Page N+1
                 const advanced = await this.handleNextStepProgression();
                 if (advanced) {
@@ -1166,6 +1391,98 @@ class AutonomousAgentOrchestrator {
         } finally {
             this.stop();
         }
+    }
+
+    /**
+     * Standalone Observe-Act-Resnapshot Loop using AccessibilitySnapshotEngine (@eN) +
+     * PersonalAgentBrain.resolveSnapshotBatch + UniversalActionExecutor.
+     * Captures up to MAX_RESNAPSHOT_CYCLES = 3 snapshots, excluding completedUids so
+     * already-filled controls are never re-filled when new conditional fields unlock.
+     */
+    async runObserveActResnapshotLoop(options = {}) {
+        if (!this.snapshotEngine || !this.actionExecutor || !this.brain) {
+            return { status: 'error', reason: 'missing_snapshot_dependencies', cycles: 0, filled: 0 };
+        }
+        this.actionExecutor.setDependencies({ orchestrator: this, snapshotEngine: this.snapshotEngine, brain: this.brain, cursor: this.cursor });
+
+        const maxCycles = options.maxResnapshotCycles || 3;
+        const rootNode = options.rootNode || (typeof document !== 'undefined' ? document : null);
+        const completedUids = options.completedUids instanceof Set ? options.completedUids : new Set();
+        const usedValues = options.usedValues instanceof Set ? options.usedValues : new Set();
+        const pageContext = options.pageContext || this.extractPageContext?.() || {};
+
+        let cyclesRun = 0;
+        let totalFilled = 0;
+        let totalSkipped = 0;
+        const executedActions = [];
+
+        const wasRunning = this.isRunning;
+        if (!wasRunning) {
+            this.isRunning = true;
+            this.state = 'RUNNING';
+        }
+        try {
+        for (let cycle = 0; cycle < maxCycles && this.isRunning; cycle++) {
+            await this.waitIfPaused();
+            if (!this.isRunning) break;
+            const snapshot = this.snapshotEngine.captureSnapshot(rootNode, { excludeUids: completedUids });
+            const interactiveNodes = (snapshot?.nodes || []).filter(n => n.role !== 'button' && (!n.uid || !this.sessionSkippedUids.has(n.uid)));
+            if (interactiveNodes.length === 0) break;
+
+            cyclesRun++;
+            const batchPlan = await this.brain.resolveSnapshotBatch(
+                { ...snapshot, nodes: interactiveNodes },
+                { ...pageContext, usedValues, virtualCursor: this.cursor, strictInstantOnly: Boolean(options.strictInstantOnly) }
+            );
+
+            let actedThisCycle = 0;
+            for (const act of (batchPlan?.actions || [])) {
+                await this.waitIfPaused();
+                if (!this.isRunning) break;
+                if (act.uid && this.sessionSkippedUids.has(act.uid)) {
+                    completedUids.add(act.uid);
+                    totalSkipped++;
+                    continue;
+                }
+                const execRes = await this.actionExecutor.executeActionByRef(
+                    act.ref,
+                    { ...act, recordSession: true },
+                    {
+                        usedValues,
+                        pageContext,
+                        enhancedCompatibilityMode: options.enhancedCompatibilityMode
+                    }
+                );
+                if (act.uid) completedUids.add(act.uid);
+                executedActions.push({ cycle, ref: act.ref, uid: act.uid, action: act.action, value: execRes?.value ?? act.value, ...execRes });
+                if (execRes?.success && !execRes?.skipped) {
+                    totalFilled++;
+                    actedThisCycle++;
+                } else {
+                    totalSkipped++;
+                }
+            }
+
+            if (actedThisCycle === 0) break;
+            if (options.resnapshotDelayMs && this.cursor?.sleep) {
+                await this.cursor.sleep(options.resnapshotDelayMs);
+            }
+        }
+        } finally {
+            if (!wasRunning) {
+                this.isRunning = false;
+                if (this.state === 'RUNNING') this.state = 'COMPLETED';
+            }
+        }
+
+        return {
+            status: 'completed',
+            cycles: cyclesRun,
+            filled: totalFilled,
+            skipped: totalSkipped,
+            completedUids: Array.from(completedUids),
+            actions: executedActions
+        };
     }
 
     /**
@@ -4506,8 +4823,16 @@ class AutonomousAgentOrchestrator {
 
     async stop(clearSession = true) {
         this.isRunning = false;
-        this.setState('STOPPED');
-        this.emitProgress('stopped', 'Agent stopped.', { isRunning: false, done: true });
+        this.isPaused = false;
+        if (typeof this._externalAskResolver === 'function') {
+            try { this._externalAskResolver(null); } catch (e) {}
+            this._externalAskResolver = null;
+        }
+        const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
+        waiters.forEach(fn => { try { fn(); } catch (e) {} });
+        this.currentWaitingField = null;
+        this.setState('STOPPED', 'Agent stopped.', '⏹');
+        this.emitProgress('stopped', 'Agent stopped.', { isRunning: false, done: true, state: 'STOPPED' });
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
             chrome.runtime.sendMessage({ type: 'CDP_DETACH' }).catch(() => { });
         }

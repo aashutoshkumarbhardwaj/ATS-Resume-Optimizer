@@ -241,8 +241,29 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
     sendResponse({ success: false, error: 'Unknown message type' });
 });
 
-// Also listen for internal messages from popup during auth callback
+// Also listen for synchronous UI triggers (OPEN_SIDE_PANEL) & internal auth callbacks
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request && request.type === 'OPEN_SIDE_PANEL') {
+        // Call chrome.sidePanel.open synchronously BEFORE any await to preserve user-gesture token
+        const tabId = sender?.tab?.id || request.tabId;
+        const windowId = sender?.tab?.windowId || request.windowId;
+        try {
+            if (typeof chrome !== 'undefined' && chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
+                if (tabId) {
+                    chrome.sidePanel.open({ tabId }).catch((err) => {
+                        if (windowId) chrome.sidePanel.open({ windowId }).catch(() => {});
+                        else console.warn('[ServiceWorker] sidePanel.open note:', err?.message);
+                    });
+                } else if (windowId) {
+                    chrome.sidePanel.open({ windowId }).catch(() => {});
+                }
+            }
+        } catch (err) {
+            console.warn('[ServiceWorker] sidePanel.open error:', err?.message);
+        }
+        sendResponse({ success: true });
+        return false;
+    }
     if (request.type === 'JOBORBIT_AUTH_RESPONSE') {
         console.log("JOBORBIT_AUTH_RESPONSE RECEIVED (Internal)");
         console.log('[ServiceWorker] ⏬ Received internal message from:', sender.tab?.url);
@@ -412,6 +433,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 getAuthStatus(sendResponse);
                 return true;
             
+            case 'OPEN_SIDE_PANEL':
+            case 'JOBORBIT_AUTH_RESPONSE':
+            case 'CAPTURE_VISIBLE_TAB':
+            case 'CDP_CLICK':
+            case 'CDP_DETACH':
+            case 'CDP_GET_AX_TREE':
+            case 'CDP_CAPTURE_SCREENSHOT':
+            case 'CDP_ESCALATE_ACTION':
+            case 'AGENT_PROGRESS':
+            case 'AGENT_STATE_CHANGE':
+            case 'LINKEDIN_QUEUE_PROGRESS':
+                return false;
+
             default:
                 sendResponse({ success: false, error: 'Unknown request type' });
                 return false;
@@ -1221,6 +1255,46 @@ async function ensureDebuggerAttached(tabId) {
     });
 }
 
+async function detachDebuggerSafely(tabId) {
+    if (!chrome.debugger || !tabId) return true;
+    return new Promise((resolve) => {
+        try {
+            chrome.debugger.detach({ tabId }, () => {
+                cdpAttachedTabs.delete(tabId);
+                resolve(true);
+            });
+        } catch (e) {
+            cdpAttachedTabs.delete(tabId);
+            resolve(true);
+        }
+    });
+}
+
+async function sendDebuggerCommand(tabId, method, params = {}) {
+    return new Promise((resolve, reject) => {
+        try {
+            chrome.debugger.sendCommand({ tabId }, method, params, (result) => {
+                if (chrome.runtime.lastError) {
+                    reject(new Error(chrome.runtime.lastError.message));
+                } else {
+                    resolve(result);
+                }
+            });
+        } catch (e) {
+            reject(e);
+        }
+    });
+}
+
+async function isEnhancedCompatibilityEnabled() {
+    if (!chrome.storage?.local?.get) return false;
+    return new Promise((resolve) => {
+        chrome.storage.local.get(['enhancedCompatibilityMode'], (res) => {
+            resolve(res?.enhancedCompatibilityMode === true);
+        });
+    });
+}
+
 if (chrome.debugger && chrome.debugger.onDetach) {
     chrome.debugger.onDetach.addListener((source) => {
         if (source && source.tabId) cdpAttachedTabs.delete(source.tabId);
@@ -1242,6 +1316,111 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
+    if (request.type === 'CDP_GET_AX_TREE') {
+        const tabId = sender?.tab?.id || request.tabId;
+        if (!tabId) {
+            sendResponse({ success: false, error: 'Missing tabId' });
+            return false;
+        }
+        (async () => {
+            const optedIn = await isEnhancedCompatibilityEnabled();
+            if (!optedIn) return sendResponse({ success: false, disabled: true });
+            const attached = await ensureDebuggerAttached(tabId);
+            if (!attached) return sendResponse({ success: false, fallback: true });
+            try {
+                const tree = await sendDebuggerCommand(tabId, 'Accessibility.getFullAXTree', {});
+                let matchedCoords = null;
+                const q = String(request.queryName || '').trim().toLowerCase();
+                if (q && Array.isArray(tree?.nodes)) {
+                    const hit = tree.nodes.find((n) => {
+                        const nm = String(n?.name?.value || '').trim().toLowerCase();
+                        return nm && (nm === q || nm.includes(q) || q.includes(nm)) && n.backendDOMNodeId;
+                    });
+                    if (hit && hit.backendDOMNodeId) {
+                        try {
+                            const box = await sendDebuggerCommand(tabId, 'DOM.getBoxModel', { backendDOMNodeId: hit.backendDOMNodeId });
+                            const content = box?.model?.content;
+                            if (Array.isArray(content) && content.length >= 6) {
+                                matchedCoords = {
+                                    x: Math.round((content[0] + content[4]) / 2),
+                                    y: Math.round((content[1] + content[5]) / 2)
+                                };
+                            }
+                        } catch (boxErr) { }
+                    }
+                }
+                sendResponse({ success: true, nodesCount: tree?.nodes?.length || 0, matchedCoords });
+            } catch (err) {
+                sendResponse({ success: false, error: err.message });
+            } finally {
+                await detachDebuggerSafely(tabId);
+            }
+        })();
+        return true;
+    }
+
+    if (request.type === 'CDP_CAPTURE_SCREENSHOT') {
+        const tabId = sender?.tab?.id || request.tabId;
+        (async () => {
+            const optedIn = await isEnhancedCompatibilityEnabled();
+            if (!optedIn) return sendResponse({ success: false, disabled: true });
+            const attached = tabId ? await ensureDebuggerAttached(tabId) : false;
+            if (attached) {
+                try {
+                    const shot = await sendDebuggerCommand(tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 75 });
+                    if (shot?.data) {
+                        return sendResponse({ success: true, dataUrl: `data:image/jpeg;base64,${shot.data}` });
+                    }
+                } catch (err) {
+                    // Fallback to captureVisibleTab below
+                } finally {
+                    await detachDebuggerSafely(tabId);
+                }
+            }
+            const winId = sender?.tab?.windowId || chrome.windows.WINDOW_ID_CURRENT;
+            chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 75 }, (dataUrl) => {
+                if (chrome.runtime.lastError || !dataUrl) {
+                    sendResponse({ success: false, error: chrome.runtime.lastError?.message || 'Capture failed' });
+                } else {
+                    sendResponse({ success: true, dataUrl });
+                }
+            });
+        })();
+        return true;
+    }
+
+    if (request.type === 'CDP_ESCALATE_ACTION') {
+        const tabId = sender?.tab?.id || request.tabId;
+        if (!tabId || typeof request.x !== 'number' || typeof request.y !== 'number') {
+            sendResponse({ success: false, error: 'Missing tabId or coordinates' });
+            return false;
+        }
+        (async () => {
+            const optedIn = await isEnhancedCompatibilityEnabled();
+            if (!optedIn) return sendResponse({ success: false, disabled: true });
+            const attached = await ensureDebuggerAttached(tabId);
+            if (!attached) return sendResponse({ success: false, fallback: true });
+            const x = Math.round(request.x);
+            const y = Math.round(request.y);
+            let detached = false;
+            try {
+                await sendDebuggerCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+                await sendDebuggerCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+                await sendDebuggerCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+                if (request.text && String(request.text).length > 0) {
+                    await sendDebuggerCommand(tabId, 'Input.insertText', { text: String(request.text) });
+                }
+                sendResponse({ success: true, trusted: true, detached: true });
+            } catch (err) {
+                sendResponse({ success: false, error: err.message });
+            } finally {
+                await detachDebuggerSafely(tabId);
+                detached = true;
+            }
+        })();
+        return true;
+    }
+
     if (request.type === 'CDP_CLICK') {
         const tabId = sender?.tab?.id;
         if (!tabId || typeof request.x !== 'number' || typeof request.y !== 'number') {
@@ -1253,13 +1432,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             if (!ok) return sendResponse({ success: false, fallback: true });
             const x = Math.round(request.x);
             const y = Math.round(request.y);
-            chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, () => {
-                chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, () => {
-                    chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, () => {
-                        sendResponse({ success: !chrome.runtime.lastError, trusted: true });
-                    });
-                });
-            });
+            try {
+                await sendDebuggerCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+                await sendDebuggerCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+                await sendDebuggerCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+                sendResponse({ success: true, trusted: true });
+            } catch (err) {
+                sendResponse({ success: false, error: err.message });
+            } finally {
+                if (request.oneShot) {
+                    await detachDebuggerSafely(tabId);
+                }
+            }
         })();
         return true;
     }
