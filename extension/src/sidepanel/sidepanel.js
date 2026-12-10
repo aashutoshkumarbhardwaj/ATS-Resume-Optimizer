@@ -195,6 +195,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'src/contentScript/authReceiver.js',
         'src/contentScript/QuestionExtractionEngine.js',
         'src/contentScript/BrowserAutomationModule.js',
+        'src/contentScript/agent/UniversalFormScanner.js',
         'src/contentScript/ApplicationUnderstandingEngine.js',
         'src/contentScript/IntelligentFormFiller.js',
         'src/contentScript/floatingButtonManager.js',
@@ -1453,7 +1454,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         `).join('');
 
         container.querySelectorAll('.custom-field-val-input').forEach((inp) => {
-            const syncChange = () => {
+            const syncChange = (e) => {
+                if (e && e.isTrusted === false) return;
                 const k = inp.getAttribute('data-custom-key');
                 if (!currentProfile.customFields) currentProfile.customFields = {};
                 currentProfile.customFields[k] = inp.value.trim();
@@ -1476,7 +1478,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function loadCandidateProfile() {
-        const data = await chrome.storage.local.get(['autofillProfile', 'userProfile', 'profile', 'activePersona', 'personas']);
+        const data = await chrome.storage.local.get(['autofillProfile', 'userProfile', 'profile', 'activePersona', 'personas', 'profile_corruption_purged_v1']);
         currentProfile = Object.assign({}, data.profile || {}, data.userProfile || {}, data.autofillProfile || {});
         currentProfile.customFields = Object.assign(
             {},
@@ -1485,17 +1487,31 @@ document.addEventListener('DOMContentLoaded', async () => {
             data.autofillProfile?.customFields || {}
         );
 
+        // One-time sanitizer purge on load (clears corrupted streetAddress dial codes, state==country, and essay boilerplate)
+        if (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function') {
+            const cleanRes = window.sanitizeProfileData(currentProfile);
+            currentProfile = cleanRes.sanitized;
+            if (cleanRes.changed || data.profile_corruption_purged_v1 !== true) {
+                chrome.storage.local.set({
+                    autofillProfile: currentProfile,
+                    userProfile: currentProfile,
+                    profile: currentProfile,
+                    profile_corruption_purged_v1: true
+                }).catch?.(() => {});
+            }
+        }
+
         // Contact & Location
         document.getElementById('profFirstName').value = currentProfile.first_name || (currentProfile.full_name ? currentProfile.full_name.split(' ')[0] : '');
         document.getElementById('profLastName').value = currentProfile.last_name || (currentProfile.full_name ? currentProfile.full_name.split(' ').slice(1).join(' ') : '');
         document.getElementById('profEmail').value = currentProfile.email || '';
-        document.getElementById('profCountryCode').value = currentProfile.country_code || '+1';
+        document.getElementById('profCountryCode').value = currentProfile.country_code || '';
         document.getElementById('profPhone').value = currentProfile.phone || '';
         document.getElementById('profStreet').value = currentProfile.street_address || currentProfile.address || '';
         document.getElementById('profCity').value = currentProfile.city || currentProfile.location || '';
         document.getElementById('profState').value = currentProfile.state || '';
         document.getElementById('profZip').value = currentProfile.zip || currentProfile.postal_code || '';
-        document.getElementById('profCountry').value = currentProfile.country || 'United States';
+        document.getElementById('profCountry').value = currentProfile.country || '';
 
         // Links
         document.getElementById('profLinkedIn').value = currentProfile.linkedin || '';
@@ -1603,6 +1619,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             customFields: Object.assign({}, currentProfile.customFields || {})
         };
 
+        if (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function') {
+            currentProfile = window.sanitizeProfileData(currentProfile).sanitized;
+        }
+
         await chrome.storage.local.set({
             autofillProfile: currentProfile,
             userProfile: currentProfile,
@@ -1667,13 +1687,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         const inputs = profilePane.querySelectorAll('input, select, textarea');
         inputs.forEach(el => {
             if (el.tagName === 'SELECT') {
-                el.addEventListener('change', () => triggerProfileAutoSave(true));
+                el.addEventListener('change', (e) => { if (!e || e.isTrusted !== false) triggerProfileAutoSave(true); });
             } else {
                 // Keystroke typing debounced by 400ms
-                el.addEventListener('input', () => triggerProfileAutoSave(false));
+                el.addEventListener('input', (e) => { if (!e || e.isTrusted !== false) triggerProfileAutoSave(false); });
                 // Immediate save on change or focus exit (blur)
-                el.addEventListener('change', () => triggerProfileAutoSave(true));
-                el.addEventListener('blur', () => triggerProfileAutoSave(true));
+                el.addEventListener('change', (e) => { if (!e || e.isTrusted !== false) triggerProfileAutoSave(true); });
+                el.addEventListener('blur', (e) => { if (!e || e.isTrusted !== false) triggerProfileAutoSave(true); });
             }
         });
     }

@@ -169,6 +169,12 @@
          */
         updateFromProfile(profile = {}) {
             if (!profile) return;
+            const sanitizer = (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function')
+                ? window.sanitizeProfileData
+                : (typeof require === 'function' ? (() => { try { return require('./UniversalFormScanner.js').sanitizeProfileData; } catch (e) { return null; } })() : null);
+            if (sanitizer) {
+                profile = sanitizer(profile).sanitized;
+            }
             const ident = this.graph.nodes.identity;
             const prof = this.graph.nodes.professional;
 

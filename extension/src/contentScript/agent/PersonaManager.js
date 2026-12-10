@@ -27,6 +27,18 @@ class PersonaManager {
         });
 
         this.personas = Array.isArray(data.personas) && data.personas.length > 0 ? data.personas : [];
+        const sanitizer = (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function')
+            ? window.sanitizeProfileData
+            : null;
+        if (sanitizer && this.personas.length > 0) {
+            let mutated = false;
+            this.personas = this.personas.map(p => {
+                const res = sanitizer(p);
+                if (res.changed) mutated = true;
+                return res.sanitized;
+            });
+            if (mutated) await this.persist();
+        }
         this.activePersonaId = data.activePersonaId || (this.personas[0] ? this.personas[0].id : null);
 
         // If no personas exist yet, seed a default persona from autofillProfile

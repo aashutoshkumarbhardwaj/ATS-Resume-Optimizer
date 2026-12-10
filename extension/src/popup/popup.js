@@ -628,15 +628,17 @@ function setupEventListeners() {
         console.log('[Popup] Setting up autofill form submit & auto-save');
         autofillForm.addEventListener('submit', handleSaveProfile);
 
-        // Auto-save on any manual profile input edit
+        // Auto-save on any manual profile input edit (ignore synthetic/programmatic events)
         let popupAutoSaveTimer = null;
-        autofillForm.addEventListener('input', () => {
+        autofillForm.addEventListener('input', (ev) => {
+            if (ev && ev.isTrusted === false) return;
             clearTimeout(popupAutoSaveTimer);
             popupAutoSaveTimer = setTimeout(() => {
                 handleSaveProfile(null, true);
             }, 400);
         });
-        autofillForm.addEventListener('change', () => {
+        autofillForm.addEventListener('change', (ev) => {
+            if (ev && ev.isTrusted === false) return;
             clearTimeout(popupAutoSaveTimer);
             handleSaveProfile(null, true);
         });
@@ -1963,7 +1965,14 @@ async function loadAutofillProfile() {
         const result = await StorageUtil.getAutofillProfile();
         
         if (result.success && result.profile && Object.keys(result.profile).length > 0) {
-            const p = result.profile;
+            let p = result.profile;
+            if (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function') {
+                const cleanRes = window.sanitizeProfileData(p);
+                p = cleanRes.sanitized;
+                if (cleanRes.changed && chrome.storage?.local) {
+                    chrome.storage.local.set({ autofillProfile: p, profile_corruption_purged_v1: true }).catch?.(() => {});
+                }
+            }
             
             console.log('[Popup] ✅ Profile loaded from', result.source, 'storage');
             console.log('[Popup] Profile data:', { 
@@ -2171,13 +2180,16 @@ async function handleSaveProfile(e, isAutoSave = false) {
         };
 
         console.log('[Popup] 💾 Saving profile with', Object.keys(profileData).length, 'fields');
+        const sanitizedData = (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function')
+            ? window.sanitizeProfileData(profileData).sanitized
+            : profileData;
 
         // DIRECT SAVE - bypass StorageUtil for reliability
         // Save to BOTH local and sync storage with explicit error handling
         const directSaveResult = await new Promise((resolve) => {
             try {
                 // Step 1: Save to local storage (primary)
-                chrome.storage.local.set({ autofillProfile: profileData, profileSavedAt: Date.now() }, () => {
+                chrome.storage.local.set({ autofillProfile: sanitizedData, profileSavedAt: Date.now() }, () => {
                     if (chrome.runtime.lastError) {
                         console.error('[Popup] ❌ Local storage write failed:', chrome.runtime.lastError);
                         resolve({ success: false, error: chrome.runtime.lastError.message, location: 'local' });
@@ -2187,7 +2199,7 @@ async function handleSaveProfile(e, isAutoSave = false) {
                     console.log('[Popup] ✅ Profile saved to local storage');
                     
                     // Step 2: Also save to sync storage (backup)
-                    chrome.storage.sync.set({ autofillProfile: profileData, profileSavedAt: Date.now() }, () => {
+                    chrome.storage.sync.set({ autofillProfile: sanitizedData, profileSavedAt: Date.now() }, () => {
                         if (chrome.runtime.lastError) {
                             console.warn('[Popup] ⚠️  Sync storage write had error:', chrome.runtime.lastError);
                             // Still resolve success since local saved
@@ -4531,6 +4543,7 @@ function initAgentTriggerHandlers() {
                 'src/contentScript/authReceiver.js',
                 'src/contentScript/QuestionExtractionEngine.js',
                 'src/contentScript/BrowserAutomationModule.js',
+                'src/contentScript/agent/UniversalFormScanner.js',
                 'src/contentScript/ApplicationUnderstandingEngine.js',
                 'src/contentScript/IntelligentFormFiller.js',
                 'src/contentScript/floatingButtonManager.js',

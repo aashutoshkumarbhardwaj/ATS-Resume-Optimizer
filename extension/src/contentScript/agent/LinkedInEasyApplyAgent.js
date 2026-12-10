@@ -852,6 +852,9 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
 
             if (val === null || val === undefined || String(val).trim() === '') continue;
             val = String(val).trim();
+            if (brain && typeof brain.isValidAnswerForField === 'function' && !brain.isValidAnswerForField(val, label, { element: el, type: el.type || 'text', options })) {
+                continue;
+            }
 
             if (cursor) await cursor.moveTo(el);
 

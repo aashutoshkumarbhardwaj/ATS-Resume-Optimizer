@@ -32,6 +32,20 @@ function getSmartAnswerEngine() {
     return null;
 }
 
+function getUniversalScannerHelpers() {
+    if (typeof window !== 'undefined' && window.sanitizeProfileData && window.validateFieldValue) {
+        return {
+            sanitizeProfileData: window.sanitizeProfileData,
+            validateFieldValue: window.validateFieldValue,
+            UniversalFieldValidators: window.UniversalFieldValidators
+        };
+    }
+    if (typeof require !== 'undefined') {
+        try { return require('./UniversalFormScanner.js'); } catch (e) {}
+    }
+    return null;
+}
+
 class PersonalAgentBrain {
     constructor() {
         const ClientClass = getFreeLLMClientClass();
@@ -121,10 +135,14 @@ class PersonalAgentBrain {
             };
 
             // Consolidate rich profile object (prioritize most specific non-empty values)
-            // Safe one-time cleanup of unconfirmed default values ('India', 'Male') from legacy storage
-            if (localData && localData.strict_evidence_cleanup_v1 !== true) {
+            // Safe one-time cleanup of unconfirmed default values ('India', 'Male') and corrupted entries from legacy storage
+            const scannerHelpers = getUniversalScannerHelpers();
+            if (localData && (localData.strict_evidence_cleanup_v1 !== true || localData.profile_corruption_purged_v1 !== true)) {
                 let mutatedStorage = false;
-                const dirtyPatch = { strict_evidence_cleanup_v1: true };
+                const dirtyPatch = {
+                    strict_evidence_cleanup_v1: true,
+                    profile_corruption_purged_v1: true
+                };
                 const scrubUnconfirmedObj = (obj) => {
                     if (!obj || typeof obj !== 'object') return false;
                     let changed = false;
@@ -136,11 +154,28 @@ class PersonalAgentBrain {
                         obj.gender = '';
                         changed = true;
                     }
+                    if (scannerHelpers && typeof scannerHelpers.sanitizeProfileData === 'function') {
+                        const res = scannerHelpers.sanitizeProfileData(obj);
+                        if (res.changed) {
+                            Object.assign(obj, res.sanitized);
+                            changed = true;
+                        }
+                    }
                     return changed;
                 };
-                for (const key of ['autofillProfile', 'userProfile', 'currentProfile', 'profile', 'user_profile', 'candidate_profile']) {
+                for (const key of ['autofillProfile', 'userProfile', 'currentProfile', 'profile', 'user_profile', 'candidate_profile', 'activePersona']) {
                     if (scrubUnconfirmedObj(localData[key])) {
                         dirtyPatch[key] = localData[key];
+                        mutatedStorage = true;
+                    }
+                }
+                if (Array.isArray(localData.personas)) {
+                    let personaMutated = false;
+                    for (const persona of localData.personas) {
+                        if (scrubUnconfirmedObj(persona)) personaMutated = true;
+                    }
+                    if (personaMutated) {
+                        dirtyPatch.personas = localData.personas;
                         mutatedStorage = true;
                     }
                 }
@@ -150,7 +185,7 @@ class PersonalAgentBrain {
                 }
                 if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === 'function') {
                     try {
-                        chrome.storage.local.set(mutatedStorage ? dirtyPatch : { strict_evidence_cleanup_v1: true });
+                        chrome.storage.local.set(mutatedStorage ? dirtyPatch : { strict_evidence_cleanup_v1: true, profile_corruption_purged_v1: true });
                     } catch (e) {}
                 }
             }
@@ -241,6 +276,10 @@ class PersonalAgentBrain {
                     autoProfile?.customFields || {}
                 )
             };
+
+            if (scannerHelpers && typeof scannerHelpers.sanitizeProfileData === 'function') {
+                this.profile = scannerHelpers.sanitizeProfileData(this.profile).sanitized;
+            }
 
             // Auto-detect Country and Country Code ONLY when backed by explicit profile evidence (phone prefix or city/country)
             const phoneStr = this.profile.phone || '';
@@ -1284,6 +1323,28 @@ Exact replacement value:`;
         const isAuthOrHandleField = /\b(user\s*name|handle|password|passcode|pin|secret|referral\s*code|promo\s*code)\b/i.test(label) || fieldData.type === 'password';
         if (!isAuthOrHandleField && /^[a-z0-9_.-]+@\d{1,4}$/i.test(str)) {
             return false;
+        }
+
+        // 2.5 Universal Per-Field Format Validators (Email, Phone, Names, Street Address, State, Company, Title, YOE)
+        const scannerHelpers = getUniversalScannerHelpers();
+        if (scannerHelpers && typeof scannerHelpers.validateFieldValue === 'function') {
+            let inferredKey = intent;
+            if (!inferredKey || inferredKey === 'unknown') {
+                if (fieldData.type === 'email' || /\be-?mail\b/i.test(label)) inferredKey = 'email';
+                else if (fieldData.type === 'tel' || (/\b(phone|mobile|cell|telephone)\b/i.test(label) && !/\b(country\s*code|dial|isd)\b/i.test(label))) inferredKey = 'phone';
+                else if (/\bfirst\s*name|given\s*name\b/i.test(label)) inferredKey = 'first_name';
+                else if (/\blast\s*name|surname|family\s*name\b/i.test(label)) inferredKey = 'last_name';
+                else if (/\bfull\s*name|candidate\s*name|your\s*name\b/i.test(label) && !/\b(company|school|university|college|user)\b/i.test(label)) inferredKey = 'full_name';
+                else if (/\b(street\s*address|address\s*line|residential\s*address)\b/i.test(label)) inferredKey = 'street_address';
+                else if (/\bcountry\b/i.test(label) && !/\b(code|dial|prefix|isd|phone|mobile|tel)\b/i.test(label)) inferredKey = 'country';
+                else if (/\b(present\s*location|current\s*location|\blocation\b|\bcity\b)\b/i.test(label) && !/\b(relocat|preferred)\b/i.test(label)) inferredKey = 'city';
+                else if (/\b(current\s*company|current\s*employer|company\s*name)\b/i.test(label)) inferredKey = 'company';
+                else if (/\b(current\s*title|job\s*title|current\s*role|designation)\b/i.test(label)) inferredKey = 'job_title';
+                else if (questionKind !== 'BEHAVIORAL_ESSAY' && /\b(years?\s*(?:of\s*)?(?:work\s*)?experience|total\s*experience|\byoe\b)\b/i.test(label)) inferredKey = 'years_of_experience';
+            }
+            if (inferredKey && !scannerHelpers.validateFieldValue(inferredKey, str, { country: p.country, usedValues: usedSet })) {
+                return false;
+            }
         }
 
         // 3. Reject non-numeric text (or long prose essays) in numeric / salary / year / CGPA / stipend fields
@@ -2892,6 +2953,10 @@ Reasoning Rules:
      */
     saveToMemory(question, answer, fieldData = {}, options = {}) {
         if (!question || !answer) return;
+        // Guard against synthetic/untrusted DOM reverse-sync events
+        if (options && options.fromDomEvent && (!options.event || options.event.isTrusted !== true)) {
+            return;
+        }
         const cleanQ = this.cleanQuestionLabel(question);
         const normAns = String(answer).trim();
         if (!this.isValidAnswerForField(normAns, cleanQ || question, fieldData)) {
@@ -2928,8 +2993,20 @@ Reasoning Rules:
             this.aiMemory.push(entry);
         }
 
-        // Extract semantic key-value profile updates (deep-merging customFields)
-        const updates = this.extractSemanticProfileUpdates(cleanQ || question, normAns, fieldData);
+        // Extract semantic key-value profile updates (strictly validated before saving onto profile)
+        const rawUpdates = this.extractSemanticProfileUpdates(cleanQ || question, normAns, fieldData);
+        const scannerHelpersSave = getUniversalScannerHelpers();
+        const updates = {};
+        for (const [k, v] of Object.entries(rawUpdates)) {
+            if (k === 'customFields') {
+                updates.customFields = v;
+                continue;
+            }
+            if (!scannerHelpersSave || typeof scannerHelpersSave.validateFieldValue !== 'function' ||
+                scannerHelpersSave.validateFieldValue(k, v, { country: rawUpdates.country || this.profile?.country })) {
+                updates[k] = v;
+            }
+        }
         if (options && options.userConfirmed) {
             if (updates.country) updates.country_user_confirmed = true;
             if (updates.gender) updates.gender_user_confirmed = true;

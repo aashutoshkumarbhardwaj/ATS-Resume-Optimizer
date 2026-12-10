@@ -11,15 +11,111 @@ class AutonomousAgentOrchestrator {
         const BrainClass = (typeof window !== 'undefined' && window.PersonalAgentBrain) || (typeof PersonalAgentBrain !== 'undefined' ? PersonalAgentBrain : null);
         const AutomationClass = (typeof window !== 'undefined' && window.BrowserAutomationModule) || (typeof BrowserAutomationModule !== 'undefined' ? BrowserAutomationModule : null);
         const AUEClass = (typeof window !== 'undefined' && window.ApplicationUnderstandingEngine) || (typeof ApplicationUnderstandingEngine !== 'undefined' ? ApplicationUnderstandingEngine : null);
+        const ScannerPkg = (typeof window !== 'undefined' && window.UniversalFormScanner)
+            ? {
+                UniversalFormScanner: window.UniversalFormScanner,
+                validateFieldValue: window.validateFieldValue,
+                sanitizeProfileData: window.sanitizeProfileData
+            }
+            : (typeof require === 'function' ? (() => { try { return require('./UniversalFormScanner.js'); } catch (e) { return {}; } })() : {});
 
         this.cursor = CursorClass ? new CursorClass() : null;
         this.brain = BrainClass ? new BrainClass() : null;
         this.automation = AutomationClass ? new AutomationClass() : null;
         this.aue = AUEClass ? new AUEClass() : null;
+        this.scanner = ScannerPkg?.UniversalFormScanner ? new ScannerPkg.UniversalFormScanner() : null;
+        this._validateFieldValue = ScannerPkg?.validateFieldValue || null;
         this.isRunning = false;
         this.isPaused = false;
+        this.isExecutingFill = false;
+        this._fillDepth = 0;
         this.state = 'IDLE'; // 'IDLE' | 'PERCEIVING' | 'INSPECTING' | 'FILLING' | 'AWAITING_INPUT' | 'SUBMITTING' | 'COMPLETED' | 'STOPPED'
         this.stats = { filled: 0, skipped: 0, failed: 0, total: 0 };
+    }
+
+    _beginFillPass() {
+        this._fillDepth = (this._fillDepth || 0) + 1;
+        this.isExecutingFill = true;
+        if (typeof window !== 'undefined') window.__jobOrbitIsExecutingFill = true;
+    }
+
+    _endFillPass() {
+        this._fillDepth = Math.max(0, (this._fillDepth || 1) - 1);
+        this.isExecutingFill = this._fillDepth > 0;
+        if (typeof window !== 'undefined') window.__jobOrbitIsExecutingFill = this.isExecutingFill;
+    }
+
+    /**
+     * Strict two-way reverse sync listener: ONLY captures genuine manual user edits (event.isTrusted === true)
+     * outside agent fill passes, and validates field format before persisting to Active Persona.
+     */
+    attachReverseSyncListener(doc = typeof document !== 'undefined' ? document : null) {
+        if (!doc || typeof doc.addEventListener !== 'function') return;
+        this.detachReverseSyncListener();
+        this._reverseSyncDoc = doc;
+
+        this._reverseSyncHandler = (event) => {
+            if (!event || event.isTrusted !== true) return;
+            if (this.isExecutingFill || (typeof window !== 'undefined' && window.__jobOrbitIsExecutingFill)) return;
+
+            const el = event.target;
+            if (!el || !['INPUT', 'TEXTAREA', 'SELECT'].includes(String(el.tagName || '').toUpperCase())) return;
+            if (el.type === 'hidden' || el.type === 'password' || el.type === 'file') return;
+            if (typeof el.closest === 'function') {
+                const uiHost = el.closest('#ats-unified-autofill-button, #ats-agent-ghost-overlay');
+                if (uiHost && (uiHost.id === 'ats-unified-autofill-button' || uiHost.id === 'ats-agent-ghost-overlay')) return;
+            }
+
+            const val = String(el.tagName === 'SELECT'
+                ? (el.options?.[el.selectedIndex]?.text || el.value || '')
+                : (el.value ?? '')).trim();
+            if (!val) return;
+
+            const desc = this.scanner?.getDescriptor?.(el) || null;
+            const rawLabel = desc?.accessibleName || desc?.label ||
+                (this.scanner?.computeAccessibleName ? this.scanner.computeAccessibleName(el) : '') ||
+                (this.aue?.extractLabel ? this.aue.extractLabel(el) : '') ||
+                el.getAttribute?.('aria-label') || el.name || el.id || '';
+            const label = String(rawLabel || '').trim();
+            if (!label) return;
+
+            let intent = desc?.intent || desc?.semanticIntent?.intent || '';
+            if (!intent && this.aue?.classifyFieldIntent) {
+                intent = this.aue.classifyFieldIntent({
+                    element: el,
+                    label,
+                    placeholder: el.placeholder || '',
+                    ariaLabel: el.getAttribute?.('aria-label') || '',
+                    autocomplete: el.getAttribute?.('autocomplete') || ''
+                })?.intent || '';
+            }
+
+            const validator = this._validateFieldValue || (typeof window !== 'undefined' ? window.validateFieldValue : null);
+            if (validator && intent && !validator(intent, val, { country: this.brain?.profile?.country })) {
+                return;
+            }
+            if (this.brain && typeof this.brain.saveToMemory === 'function') {
+                this.brain.saveToMemory(label, val, { element: el, type: desc?.type || el.type, intent }, {
+                    userConfirmed: true,
+                    fromDomEvent: true,
+                    event
+                });
+            }
+        };
+
+        doc.addEventListener('change', this._reverseSyncHandler, true);
+        doc.addEventListener('blur', this._reverseSyncHandler, true);
+    }
+
+    detachReverseSyncListener() {
+        if (this._reverseSyncDoc && this._reverseSyncHandler && typeof this._reverseSyncDoc.removeEventListener === 'function') {
+            try {
+                this._reverseSyncDoc.removeEventListener('change', this._reverseSyncHandler, true);
+                this._reverseSyncDoc.removeEventListener('blur', this._reverseSyncHandler, true);
+            } catch (e) {}
+        }
+        this._reverseSyncHandler = null;
+        this._reverseSyncDoc = null;
     }
 
     /**
@@ -126,13 +222,17 @@ class AutonomousAgentOrchestrator {
                     ? 'contenteditable'
                     : (isCombobox || role === 'combobox' || role === 'listbox' ? 'custom-select' : (element.type || 'text'))));
 
-        const agentId = (typeof element.getAttribute === 'function' && element.getAttribute('data-agent-id')) ||
-            `job-orbit-instant-f${idx}-${Math.random().toString(36).slice(2, 7)}`;
+        const uid = (typeof element.getAttribute === 'function' && (element.getAttribute('data-agent-uid') || element.getAttribute('data-agent-id'))) ||
+            `agent-uid-instant-f${idx}-${Math.random().toString(36).slice(2, 7)}`;
         if (typeof element.setAttribute === 'function') {
-            try { element.setAttribute('data-agent-id', agentId); } catch (e) { }
+            try {
+                element.setAttribute('data-agent-uid', uid);
+                if (!element.getAttribute('data-agent-id')) element.setAttribute('data-agent-id', uid);
+            } catch (e) { }
         }
 
-        const label = this.extractInstantFieldLabel(element);
+        const label = (this.scanner && typeof this.scanner.computeAccessibleName === 'function' ? this.scanner.computeAccessibleName(element) : '') ||
+            this.extractInstantFieldLabel(element);
         let options = [];
         if (tag === 'SELECT' && element.options) {
             options = Array.from(element.options).map(o => (o.text || '').trim()).filter(t => t && !/^(?:select|choose|--|\bselect\s*an\s*option\b)/i.test(t));
@@ -178,13 +278,17 @@ class AutonomousAgentOrchestrator {
             } catch (e) { }
         }
 
-        return {
+        const descObj = {
             element,
-            agentId,
+            elementRef: element,
+            uid,
+            agentId: uid,
             id: element.id || '',
             name: element.name || element.id || '',
             type,
             label,
+            accessibleName: label,
+            autocomplete: String(element.getAttribute?.('autocomplete') || '').trim().toLowerCase(),
             placeholder: element.placeholder || '',
             maxLength: element.maxLength > 0 ? element.maxLength : 0,
             required,
@@ -192,15 +296,40 @@ class AutonomousAgentOrchestrator {
             semanticIntent,
             intent: semanticIntent?.intent || 'unknown'
         };
+        if (this.scanner?.registry) {
+            this.scanner.registry.set(element, descObj);
+            this.scanner.uidMap.set(uid, element);
+        }
+        return descObj;
     }
 
     /**
      * Direct, fast DOM injection for Instant mode (dispatches native input & change events)
      */
     async applyInstantValue(element, field, value) {
+        const lookupId = field?.uid || field?.agentId;
+        if (lookupId && typeof document !== 'undefined') {
+            const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(lookupId) : String(lookupId).replace(/"/g, '\\"');
+            const liveEl = document.querySelector?.(`[data-agent-uid="${escId}"]`) || document.querySelector?.(`[data-agent-id="${escId}"]`);
+            if (liveEl) element = liveEl;
+        }
         if (!element || value === null || value === undefined) return false;
         const valStr = String(value).trim();
         if (!valStr) return false;
+
+        // Pre-fill universal format gate
+        const gateIntent = field?.intent || field?.semanticIntent?.intent || field?.label || '';
+        if (this.brain && typeof this.brain.isValidAnswerForField === 'function') {
+            const qKind = typeof this.brain.classifyQuestionKind === 'function'
+                ? this.brain.classifyQuestionKind(field?.label || '', { ...field, element })
+                : 'FACTUAL_PROFILE';
+            if (!this.brain.isValidAnswerForField(gateIntent, qKind, valStr, new Set(), { ...field, element })) {
+                console.warn(`[AgentOrchestrator] 🛡️ applyInstantValue blocked invalid value "${valStr.slice(0, 40)}" for "${field?.label || gateIntent}"`);
+                return false;
+            }
+        } else if (typeof this._validateFieldValue === 'function' && gateIntent && !this._validateFieldValue(gateIntent, valStr)) {
+            return false;
+        }
 
         const tag = String(element.tagName || '').toUpperCase();
         const role = (typeof element.getAttribute === 'function' ? element.getAttribute('role') : '') || '';
@@ -250,23 +379,29 @@ class AutonomousAgentOrchestrator {
         }
 
         // Standard <input> or <textarea> via React/Vue native prototype descriptor setter
+        this._beginFillPass();
         try {
-            const proto = Object.getPrototypeOf(element);
-            const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-                || (typeof window !== 'undefined' && window.HTMLInputElement && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set)
-                || (typeof window !== 'undefined' && window.HTMLTextAreaElement && Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set);
-            if (nativeSetter) {
-                nativeSetter.call(element, valStr);
-            } else {
+            try {
+                const proto = Object.getPrototypeOf(element);
+                const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+                    || (typeof window !== 'undefined' && window.HTMLInputElement && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set)
+                    || (typeof window !== 'undefined' && window.HTMLTextAreaElement && Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set);
+                if (nativeSetter) {
+                    nativeSetter.call(element, valStr);
+                } else {
+                    element.value = valStr;
+                }
+            } catch (e) {
                 element.value = valStr;
             }
-        } catch (e) {
-            element.value = valStr;
-        }
 
-        element.dispatchEvent?.(new Event('input', { bubbles: true }));
-        element.dispatchEvent?.(new Event('change', { bubbles: true }));
-        return true;
+            element.dispatchEvent?.(new Event('input', { bubbles: true }));
+            element.dispatchEvent?.(new Event('change', { bubbles: true }));
+            element.dispatchEvent?.(new Event('blur', { bubbles: true }));
+            return true;
+        } finally {
+            this._endFillPass();
+        }
     }
 
     /**
@@ -400,12 +535,13 @@ class AutonomousAgentOrchestrator {
                     const userChoice = await this.cursor.askUser(promptTitle, opts);
                     if (!wasMounted && this.cursor.isMounted) mountedPromptOverlay = true;
 
-                    // Re-query target via data-agent-id after askUser in case React/ATS re-rendered the DOM
-                    if (typeof document !== 'undefined' && field.agentId) {
+                    // Re-query target via data-agent-uid / data-agent-id after askUser in case React/ATS re-rendered the DOM
+                    if (typeof document !== 'undefined' && (field.uid || field.agentId)) {
+                        const lookupId = field.uid || field.agentId;
                         const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-                            ? CSS.escape(field.agentId)
-                            : String(field.agentId).replace(/"/g, '\\"');
-                        const liveEl = document.querySelector(`[data-agent-id="${escapedId}"]`);
+                            ? CSS.escape(lookupId)
+                            : String(lookupId).replace(/"/g, '\\"');
+                        const liveEl = document.querySelector?.(`[data-agent-uid="${escapedId}"]`) || document.querySelector?.(`[data-agent-id="${escapedId}"]`);
                         if (liveEl) {
                             element = liveEl;
                             field.element = liveEl;
@@ -418,13 +554,24 @@ class AutonomousAgentOrchestrator {
                     }
                 }
 
+                if (answer !== null && this.brain && typeof this.brain.isValidAnswerForField === 'function' &&
+                    !this.brain.isValidAnswerForField(answer, cleanLabel, { ...field, usedValues })) {
+                    answer = null;
+                }
+
                 if (answer === null) {
                     this.stats.skipped++;
                     if (isTargetedSingleField) break;
                     continue;
                 }
 
-                const written = await this.applyInstantValue(element, field, answer);
+                this._beginFillPass();
+                let written = false;
+                try {
+                    written = await this.applyInstantValue(element, field, answer);
+                } finally {
+                    this._endFillPass();
+                }
                 if (written) {
                     this.stats.filled++;
                     usedValues.add(answer.toLowerCase());
@@ -683,13 +830,21 @@ class AutonomousAgentOrchestrator {
                         continue;
                     }
 
-                    // Assign a stable data-agent-id attribute before resolution so DOM can be safely re-queried after async prompts
-                    const agentId = (typeof element.getAttribute === 'function' && element.getAttribute('data-agent-id')) ||
-                        `job-orbit-p${currentPage}-f${i}-${Math.random().toString(36).slice(2, 7)}`;
+                    // Assign a stable data-agent-uid & data-agent-id attribute before resolution so DOM can be safely re-queried after async prompts
+                    const uid = field.uid || (typeof element.getAttribute === 'function' && (element.getAttribute('data-agent-uid') || element.getAttribute('data-agent-id'))) ||
+                        `agent-uid-p${currentPage}-f${i}-${Math.random().toString(36).slice(2, 7)}`;
                     if (typeof element.setAttribute === 'function') {
-                        try { element.setAttribute('data-agent-id', agentId); } catch (e) { }
+                        try {
+                            element.setAttribute('data-agent-uid', uid);
+                            if (!element.getAttribute('data-agent-id')) element.setAttribute('data-agent-id', uid);
+                        } catch (e) { }
                     }
-                    field.agentId = agentId;
+                    field.uid = uid;
+                    field.agentId = uid;
+                    if (this.scanner?.registry) {
+                        this.scanner.registry.set(element, field);
+                        this.scanner.uidMap.set(uid, element);
+                    }
 
                     // Safeguard: Check if DropdownInteractionEngine has already processed or exceeded attempts on this field
                     if (this.dropdownEngine) {
@@ -752,9 +907,6 @@ class AutonomousAgentOrchestrator {
                                 value: currentVal,
                                 status: 'pre_filled'
                             });
-                            if (currentVal.length > 0 && this.brain && typeof this.brain.saveToMemory === 'function') {
-                                this.brain.saveToMemory(field.label, currentVal, field);
-                            }
                             await this.cursor.sleep(150);
                             continue;
                         }
@@ -833,6 +985,14 @@ class AutonomousAgentOrchestrator {
                         }
                     }
 
+                    // Pre-fill Universal Format Gate right before acting: reject malformed values & prompt user if required
+                    if (answer !== null && answer !== undefined && String(answer).trim() !== '' &&
+                        this.brain && typeof this.brain.isValidAnswerForField === 'function' &&
+                        !this.brain.isValidAnswerForField(answer, cleanLabel, { ...field, usedValues })) {
+                        console.warn(`[AgentOrchestrator] 🛡️ Rejected format-invalid answer "${answer}" for "${cleanLabel}". Resetting to askUser/skip.`);
+                        answer = null;
+                    }
+
                     let usedAskUser = false;
                     if (answer === null || answer === undefined || answer === '') {
                         // Prompt user ONLY for required fields (optional unrecognized/missing fields are skipped cleanly)
@@ -884,12 +1044,13 @@ class AutonomousAgentOrchestrator {
                             const userChoice = await this.cursor.askUser(displayPrompt, optionsList);
                             usedAskUser = true;
 
-                            // Re-query the live DOM element after askUser() in case React re-rendered while awaiting user input
-                            if (typeof document !== 'undefined' && field.agentId) {
+                            // Re-query the live DOM element after askUser() via data-agent-uid / data-agent-id
+                            if (typeof document !== 'undefined' && (field.uid || field.agentId)) {
+                                const lookupId = field.uid || field.agentId;
                                 const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-                                    ? CSS.escape(field.agentId)
-                                    : field.agentId.replace(/"/g, '\\"');
-                                const refreshedEl = document.querySelector(`[data-agent-id="${escapedId}"]`);
+                                    ? CSS.escape(lookupId)
+                                    : lookupId.replace(/"/g, '\\"');
+                                const refreshedEl = document.querySelector?.(`[data-agent-uid="${escapedId}"]`) || document.querySelector?.(`[data-agent-id="${escapedId}"]`);
                                 if (refreshedEl) {
                                     element = refreshedEl;
                                     field.element = refreshedEl;
@@ -917,17 +1078,20 @@ class AutonomousAgentOrchestrator {
                         }
                     }
 
-                    // Auto-push global resolved answers when not from askUser company-specific flow
+                    // Auto-push ONLY session cache for unconfirmed agent-resolved answers; never auto-overwrite Active Persona profile on disk
                     if (answer && !usedAskUser && this.brain && typeof this.brain.saveToMemory === 'function') {
-                        const isCompanySpecific = this.isCompanyOrRoleSpecificQuestion(cleanLabel, field.semanticIntent?.intent || field.intent, pageContext);
-                        if (!isCompanySpecific) {
-                            this.brain.saveToMemory(field.label, answer, field);
-                        }
+                        this.brain.saveToMemory(field.label || cleanLabel, answer, field, { sessionOnly: true });
                     }
 
                     // 5. Execute Visual Action & Native Typing / Dropdown Selection (ACT phase)
                     this.emitProgress('act', `Filling: "${(field.label || 'Field').slice(0, 40)}"`);
-                    const success = await this.executeAction(field, answer, isRequiredField);
+                    this._beginFillPass();
+                    let success = false;
+                    try {
+                        success = await this.executeAction(field, answer, isRequiredField);
+                    } finally {
+                        this._endFillPass();
+                    }
 
                     // 5.5. Closed-Loop Verification & Self-Correction (VERIFY phase - Claude in Chrome pattern)
                     let isVerified = success !== false;
@@ -1026,11 +1190,12 @@ class AutonomousAgentOrchestrator {
      * Execute interaction (click, type, select, file upload)
      */
     async executeAction(field, answer, isRequiredField = false) {
-        if (field.agentId && typeof document !== 'undefined') {
+        const lookupId = field.uid || field.agentId;
+        if (lookupId && typeof document !== 'undefined') {
             const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-                ? CSS.escape(field.agentId)
-                : String(field.agentId).replace(/"/g, '\\"');
-            const liveEl = document.querySelector(`[data-agent-id="${escapedId}"]`);
+                ? CSS.escape(lookupId)
+                : String(lookupId).replace(/"/g, '\\"');
+            const liveEl = document.querySelector?.(`[data-agent-uid="${escapedId}"]`) || document.querySelector?.(`[data-agent-id="${escapedId}"]`);
             if (liveEl) {
                 field.element = liveEl;
             }

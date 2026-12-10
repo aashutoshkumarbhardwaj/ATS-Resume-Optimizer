@@ -12,6 +12,10 @@ class ApplicationUnderstandingEngine {
         this.fieldClassifier = new FieldClassifier();
         this.optionMatcher = new IntelligentOptionMatcher();
         this.learningEngine = new LearningEngine();
+        const ScannerCls = (typeof window !== 'undefined' && window.UniversalFormScanner) ||
+            (typeof UniversalFormScanner !== 'undefined' ? UniversalFormScanner : null) ||
+            (typeof require === 'function' ? (() => { try { return require('./agent/UniversalFormScanner.js').UniversalFormScanner; } catch (e) { return null; } })() : null);
+        this.scanner = ScannerCls ? new ScannerCls() : null;
     }
 
     /**
@@ -188,21 +192,42 @@ class ApplicationUnderstandingEngine {
      */
     async extractFieldData(element) {
         const type = this.detectFieldType(element);
-        let label = this.extractLabel(element);
+        const ariaLabel = element.getAttribute ? (element.getAttribute('aria-label') || '') : '';
+        const accessibleName = (this.scanner && typeof this.scanner.computeAccessibleName === 'function')
+            ? this.scanner.computeAccessibleName(element)
+            : '';
+        let label = this.extractLabel(element) || accessibleName;
+        const uid = (element.getAttribute && (element.getAttribute('data-agent-uid') || element.getAttribute('data-agent-id'))) ||
+            (this.scanner ? `agent-uid-${++this.scanner._uidCounter}-${Math.random().toString(36).slice(2, 6)}` : (element.id || this.generateFieldId(element)));
+        if (typeof element.setAttribute === 'function') {
+            try {
+                element.setAttribute('data-agent-uid', uid);
+                if (!element.getAttribute('data-agent-id')) element.setAttribute('data-agent-id', uid);
+            } catch (e) {}
+        }
         const fieldData = {
             element,
+            elementRef: element,
+            uid,
+            agentId: uid,
             id: element.id || this.generateFieldId(element),
             type,
             label,
+            accessibleName: accessibleName || label,
+            autocomplete: String(element.getAttribute?.('autocomplete') || '').trim().toLowerCase(),
             placeholder: element.placeholder || '',
             name: element.name || '',
             required: this.isRequired(element),
             value: this.getCurrentValue(element),
             section: this.detectSection(element),
-            ariaLabel: element.getAttribute ? (element.getAttribute('aria-label') || '') : '',
+            ariaLabel,
             options: [],
             metadata: {}
         };
+        if (this.scanner && this.scanner.registry) {
+            this.scanner.registry.set(element, fieldData);
+            this.scanner.uidMap.set(uid, element);
+        }
 
         // Extract options for select/radio/checkbox fields
         if (['select', 'radio', 'checkbox', 'custom-select'].includes(fieldData.type)) {
@@ -2119,6 +2144,36 @@ class FieldClassifier {
      * Classify a field's semantic intent
      */
     classify(field) {
+        const acMap = {
+            'given-name': 'first_name',
+            'additional-name': 'middle_name',
+            'family-name': 'last_name',
+            'name': 'full_name',
+            'email': 'email',
+            'tel': 'phone',
+            'tel-national': 'phone',
+            'tel-country-code': 'country_code',
+            'street-address': 'address',
+            'address-line1': 'address',
+            'address-line2': 'address_line_2',
+            'address-level2': 'city',
+            'address-level1': 'state',
+            'postal-code': 'zip',
+            'country': 'country',
+            'country-name': 'country',
+            'organization': 'current_company',
+            'organization-title': 'current_title',
+            'url': 'portfolio'
+        };
+        const acToken = String(field.autocomplete || field.element?.getAttribute?.('autocomplete') || '').trim().toLowerCase().split(/\s+/).pop() || '';
+        if (acToken && acMap[acToken] && (!field.label || !/\bother\s*social\b/i.test(field.label))) {
+            return {
+                intent: acMap[acToken],
+                confidence: 0.96,
+                matchedPattern: `autocomplete=${acToken}`
+            };
+        }
+
         const rawLabelOnly = String(field.label || '').toLowerCase();
         if (/\bcountry\b/i.test(rawLabelOnly) && !/\b(code|dial(?:ing)?|prefix|isd|calling|phone|mobile|tel|authorized|eligible|citizen)\b/i.test(rawLabelOnly)) {
             return {

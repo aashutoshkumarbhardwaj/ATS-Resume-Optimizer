@@ -52,6 +52,7 @@
         "src/contentScript/authReceiver.js",
         "src/contentScript/QuestionExtractionEngine.js",
         "src/contentScript/BrowserAutomationModule.js",
+        "src/contentScript/agent/UniversalFormScanner.js",
         "src/contentScript/ApplicationUnderstandingEngine.js",
         "src/contentScript/IntelligentFormFiller.js",
         "src/contentScript/floatingButtonManager.js",
