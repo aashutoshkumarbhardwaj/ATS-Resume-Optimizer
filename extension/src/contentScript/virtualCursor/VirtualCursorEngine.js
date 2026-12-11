@@ -37,6 +37,18 @@ class VirtualCursorEngine {
         if (!options?.forceNew && g) {
             g.__atsVirtualCursorSingleton = this;
         }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            this._onOrphanTeardown = () => {
+                try { this.isAborted = true; } catch (e) {}
+                try { this.unmount?.(); } catch (e) {}
+                try {
+                    if (g && g.__atsVirtualCursorSingleton === this) {
+                        g.__atsVirtualCursorSingleton = null;
+                    }
+                } catch (e) {}
+            };
+            window.addEventListener('ats-agent-orphan-teardown', this._onOrphanTeardown);
+        }
     }
 
     static getInstance(options = {}) {
@@ -74,8 +86,12 @@ class VirtualCursorEngine {
     /**
      * Mount the overlay and cursor into the DOM (strict singleton + stale cursor cleanup)
      */
-    mount() {
+    mount(mountOpts = {}) {
         if (typeof document === 'undefined') return;
+        // Keep floating HUD / virtual cursor strictly in the top-level window to avoid duplicate iframe overlays
+        if (typeof window !== 'undefined' && window.self !== window.top && !mountOpts.allowSubframeMount) {
+            return;
+        }
         const existingValid = document.getElementById?.(this.overlayId);
         const allMarkers = typeof document.querySelectorAll === 'function'
             ? Array.from(document.querySelectorAll('[data-agent-virtual-cursor]') || [])
@@ -216,32 +232,49 @@ class VirtualCursorEngine {
         }
     }
 
+    scrollIfNeeded(el) {
+        if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+        const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+        const topMargin = 80;
+        const bottomMargin = Math.max(topMargin + 40, vh - 100);
+        const rect = el.getBoundingClientRect();
+        if (rect.top >= topMargin && rect.bottom <= bottomMargin) {
+            return false; // Already comfortably visible — do NOT scroll
+        }
+        if (typeof el.scrollIntoView === 'function') {
+            try {
+                el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                return true;
+            } catch (e) {}
+        }
+        return false;
+    }
+
     /**
      * Calmly and smoothly ensure an element is comfortably visible inside the safe viewport band
-     * (avoiding sticky top headers [0..90px] and floating bottom bars [vh-100..vh]).
+     * (avoiding sticky top headers [0..80px] and floating bottom bars [vh-100..vh]).
      */
     async ensureElementInView(target) {
         if (!target || typeof target.getBoundingClientRect !== 'function') return;
 
-        const vh = (typeof window !== 'undefined' ? window.innerHeight : 800) || 800;
-        const safeTop = 90;
-        const safeBottom = Math.max(safeTop + 120, vh - 100);
+        const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+        const topMargin = 80;
+        const bottomMargin = Math.max(topMargin + 40, vh - 100);
         const rect = target.getBoundingClientRect();
 
         // 1. If element is comfortably inside the safe viewport band, DO NOT SCROLL AT ALL
-        if (rect.top >= safeTop && rect.bottom <= safeBottom) {
+        if (rect.top >= topMargin && rect.bottom <= bottomMargin) {
             return;
         }
 
-        // 2. Center element cleanly inside the safe viewport band
+        // 2. Scroll only enough to bring element cleanly into view without erratic jumping
         if (typeof target.scrollIntoView === 'function') {
-            target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-            await this.sleep(220);
+            target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+            await this.sleep(180);
         } else if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
-            const targetCenter = rect.top + rect.height / 2;
-            const viewportCenter = vh / 2;
-            window.scrollBy({ top: targetCenter - viewportCenter, behavior: 'smooth' });
-            await this.sleep(220);
+            const delta = rect.top < topMargin ? (rect.top - topMargin) : (rect.bottom - bottomMargin);
+            window.scrollBy({ top: delta, behavior: 'smooth' });
+            await this.sleep(180);
         }
     }
 

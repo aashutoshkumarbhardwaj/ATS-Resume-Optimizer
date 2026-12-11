@@ -115,9 +115,123 @@ function configureSidePanelBehavior() {
 }
 configureSidePanelBehavior();
 
+const SW_CONTENT_SCRIPT_FILES = [
+    'src/utils/cryptoSecurity.js',
+    'src/contentScript/ExtensionBridge.js',
+    'src/contentScript/contentScriptGatekeeper.js',
+    'src/contentScript/authReceiver.js',
+    'src/contentScript/QuestionExtractionEngine.js',
+    'src/contentScript/BrowserAutomationModule.js',
+    'src/contentScript/agent/UniversalFormScanner.js',
+    'src/contentScript/AccessibilitySnapshotEngine.js',
+    'src/contentScript/ApplicationUnderstandingEngine.js',
+    'src/contentScript/IntelligentFormFiller.js',
+    'src/contentScript/floatingButtonManager.js',
+    'src/contentScript/autofillOrchestrator.js',
+    'src/contentScript/virtualCursor/VirtualCursorStyles.js',
+    'src/contentScript/virtualCursor/VirtualCursorEngine.js',
+    'src/contentScript/agent/FreeLLMClient.js',
+    'src/contentScript/agent/UserContextGraphEngine.js',
+    'src/contentScript/agent/JobIntelligenceEngine.js',
+    'src/contentScript/agent/ResumeIntelligenceEngine.js',
+    'src/contentScript/agent/PersonaManager.js',
+    'src/contentScript/agent/BatchQueueManager.js',
+    'src/utils/smartAnswerEngine.js',
+    'src/contentScript/agent/PersonalAgentBrain.js',
+    'src/contentScript/agent/workflow/PageObserver.js',
+    'src/contentScript/agent/workflow/DropdownInteractionEngine.js',
+    'src/contentScript/agent/workflow/PageStateClassifier.js',
+    'src/contentScript/agent/workflow/SelfHealingResolver.js',
+    'src/contentScript/agent/workflow/ActionExecutor.js',
+    'src/contentScript/agent/workflow/ATSWorkflowAdapters.js',
+    'src/contentScript/agent/workflow/WorkflowStateMachine.js',
+    'src/contentScript/agent/workflow/WorkflowRecorder.js',
+    'src/contentScript/agent/HumanBehaviorSimulator.js',
+    'src/contentScript/agent/LinkedInEasyApplyAgent.js',
+    'src/contentScript/agent/LinkedInJobQueueRunner.js',
+    'src/contentScript/UniversalActionExecutor.js',
+    'src/contentScript/agent/AutonomousAgentOrchestrator.js',
+    'src/contentScript/content-script.js'
+];
+
+function isInjectableWebUrl(url = '') {
+    return /^https?:\/\//i.test(String(url || ''));
+}
+
+async function injectContentScriptsIntoTab(tabId) {
+    if (!tabId || typeof chrome === 'undefined' || !chrome.scripting?.executeScript) return false;
+    try {
+        await chrome.scripting.executeScript({
+            target: { tabId, allFrames: true },
+            files: SW_CONTENT_SCRIPT_FILES
+        });
+        return true;
+    } catch (err) {
+        return false;
+    }
+}
+
+async function reinjectAllOpenTabs() {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.query) return 0;
+    try {
+        const tabs = await new Promise((resolve) => {
+            try {
+                chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }, (res) => resolve(Array.isArray(res) ? res : []));
+            } catch (e) { resolve([]); }
+        });
+        let injectedCount = 0;
+        for (const tab of tabs) {
+            if (!tab?.id || !isInjectableWebUrl(tab.url)) continue;
+            const ok = await injectContentScriptsIntoTab(tab.id);
+            if (ok) injectedCount++;
+        }
+        return injectedCount;
+    } catch (e) {
+        return 0;
+    }
+}
+
+async function pingTabWithTimeout(tabId, timeoutMs = 250) {
+    if (!tabId || typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return false;
+    return new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (!settled) { settled = true; resolve(false); }
+        }, timeoutMs);
+        try {
+            chrome.tabs.sendMessage(tabId, { type: 'PING' }, (res) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (chrome.runtime?.lastError) return resolve(false);
+                resolve(Boolean(res && (res.pong || res.success)));
+            });
+        } catch (e) {
+            if (!settled) { settled = true; clearTimeout(timer); resolve(false); }
+        }
+    });
+}
+
+async function ensureTabContentScriptReady(tabId) {
+    const alive = await pingTabWithTimeout(tabId, 250);
+    if (alive) return { alive: true, injected: false };
+    const injected = await injectContentScriptsIntoTab(tabId);
+    if (injected) {
+        await new Promise(r => setTimeout(r, 150));
+    }
+    return { alive: injected, injected };
+}
+
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onInstalled) {
     chrome.runtime.onInstalled.addListener(() => {
         configureSidePanelBehavior();
+        reinjectAllOpenTabs();
+    });
+}
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup) {
+    chrome.runtime.onStartup.addListener(() => {
+        configureSidePanelBehavior();
+        reinjectAllOpenTabs();
     });
 }
 
@@ -437,10 +551,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             case 'JOBORBIT_AUTH_RESPONSE':
             case 'CAPTURE_VISIBLE_TAB':
             case 'CDP_CLICK':
+            case 'CDP_TRUSTED_CLICK':
             case 'CDP_DETACH':
             case 'CDP_GET_AX_TREE':
             case 'CDP_CAPTURE_SCREENSHOT':
             case 'CDP_ESCALATE_ACTION':
+            case 'BROADCAST_FILL_FRAMES':
+            case 'ENSURE_AND_DISPATCH_TO_TAB':
             case 'AGENT_PROGRESS':
             case 'AGENT_STATE_CHANGE':
             case 'LINKEDIN_QUEUE_PROGRESS':
@@ -1421,8 +1538,37 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
-    if (request.type === 'CDP_CLICK') {
-        const tabId = sender?.tab?.id;
+    if (request.type === 'BROADCAST_FILL_FRAMES' || request.type === 'ENSURE_AND_DISPATCH_TO_TAB') {
+        const targetTabId = request.tabId || sender?.tab?.id;
+        if (!targetTabId) {
+            sendResponse({ success: false, error: 'Missing tabId' });
+            return false;
+        }
+        (async () => {
+            try {
+                const prep = await ensureTabContentScriptReady(targetTabId);
+                const innerMsg = request.payload || {
+                    type: request.mode === 'autonomous' ? 'RUN_AUTONOMOUS_AGENT' : 'PERFORM_AUTOFILL',
+                    mode: request.mode || 'autonomous',
+                    profile: request.profile || {},
+                    excludeTopFrame: Boolean(request.excludeTopFrame)
+                };
+                if (!innerMsg.type) {
+                    innerMsg.type = request.mode === 'autonomous' ? 'RUN_AUTONOMOUS_AGENT' : 'PERFORM_AUTOFILL';
+                }
+                chrome.tabs.sendMessage(targetTabId, innerMsg, (resp) => {
+                    void chrome.runtime?.lastError;
+                    sendResponse({ success: true, injected: prep.injected, response: resp || null });
+                });
+            } catch (err) {
+                sendResponse({ success: false, error: err?.message || 'Broadcast failed' });
+            }
+        })();
+        return true;
+    }
+
+    if (request.type === 'CDP_CLICK' || request.type === 'CDP_TRUSTED_CLICK') {
+        const tabId = sender?.tab?.id || request.tabId;
         if (!tabId || typeof request.x !== 'number' || typeof request.y !== 'number') {
             sendResponse({ success: false, error: 'Missing tabId or coordinates' });
             return false;
@@ -1440,7 +1586,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             } catch (err) {
                 sendResponse({ success: false, error: err.message });
             } finally {
-                if (request.oneShot) {
+                if (request.oneShot || request.type === 'CDP_TRUSTED_CLICK') {
                     await detachDebuggerSafely(tabId);
                 }
             }

@@ -195,6 +195,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ──────────────────────────────────────────────────────────────────────────
     const CONTENT_SCRIPT_FILES = [
         'src/utils/cryptoSecurity.js',
+        'src/contentScript/ExtensionBridge.js',
         'src/contentScript/contentScriptGatekeeper.js',
         'src/contentScript/authReceiver.js',
         'src/contentScript/QuestionExtractionEngine.js',
@@ -261,6 +262,26 @@ document.addEventListener('DOMContentLoaded', async () => {
                 chrome.tabs.sendMessage(tabId, message, cb);
             }
         });
+    }
+
+    async function ensureTabReadyWithPing(tabId, timeoutMs = 250) {
+        const pingRes = await new Promise((resolve) => {
+            let done = false;
+            const timer = setTimeout(() => { if (!done) { done = true; resolve(false); } }, timeoutMs);
+            try {
+                chrome.tabs.sendMessage(tabId, { type: 'PING' }, (res) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    if (chrome.runtime.lastError) return resolve(false);
+                    resolve(Boolean(res && (res.pong || res.success)));
+                });
+            } catch (e) {
+                if (!done) { done = true; clearTimeout(timer); resolve(false); }
+            }
+        });
+        if (pingRes) return true;
+        return ensureContentScriptsInjected(tabId);
     }
 
     async function scanPagePerception() {
@@ -374,8 +395,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!isAgentRunning || !agentRunStartedAt) return;
             const elapsedSec = (Date.now() - agentRunStartedAt) / 1000;
             if (agentElapsedText) agentElapsedText.textContent = formatDuration(elapsedSec);
-            const total = lastKnownStats.total || 0;
-            const processed = (lastKnownStats.filled || 0) + (lastKnownStats.skipped || 0) + (lastKnownStats.failed || 0);
+            const rawTotal = lastKnownStats.total || 0;
+            const rawProcessed = (lastKnownStats.filled || 0) + (lastKnownStats.skipped || 0) + (lastKnownStats.failed || 0);
+            const total = Math.max(rawTotal, rawProcessed);
+            const processed = total > 0 ? Math.min(rawProcessed, total) : rawProcessed;
             if (total > 0 && agentEtaBadge) {
                 const remaining = Math.max(0, total - processed);
                 const avgPerField = processed > 0 ? Math.max(0.8, elapsedSec / processed) : 1.4;
@@ -391,30 +414,32 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    function updateProgressUI({ step, desc, stats, percent, isRunning, isPaused, state, done } = {}) {
+    function updateProgressUI({ step, desc, stats, percent, isRunning, isPaused, state, status, remainingRequiredCount, done } = {}) {
         if (step && step !== 'stopped') {
             setStepState(step, desc);
         }
         if (stats) {
             lastKnownStats = { ...stats };
         }
-        if (agentProgressWrap && (stats || isRunning || done)) {
+        const needsAttention = state === 'PAUSED_NEEDS_ATTENTION' || (Number(remainingRequiredCount || 0) > 0 && status === 'PAUSED');
+        if (agentProgressWrap && (stats || isRunning || done || needsAttention)) {
             agentProgressWrap.style.display = 'block';
-            const total = lastKnownStats.total || 0;
             const filled = lastKnownStats.filled || 0;
-            const processed = filled + (lastKnownStats.skipped || 0) + (lastKnownStats.failed || 0);
-            const pct = percent !== undefined ? percent : (total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0);
+            const rawProcessed = filled + (lastKnownStats.skipped || 0) + (lastKnownStats.failed || 0);
+            const total = Math.max(lastKnownStats.total || 0, rawProcessed);
+            const processed = total > 0 ? Math.min(rawProcessed, total) : rawProcessed;
+            const pct = percent !== undefined ? Math.min(100, percent) : (total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0);
 
             if (agentProgressBar) agentProgressBar.style.width = `${pct}%`;
             if (agentProgressText) agentProgressText.textContent = `${processed} / ${total} fields (${pct}%)`;
             if (statFilledBadge) statFilledBadge.textContent = `Filled: ${filled}`;
             if (agentLiveStatusText && desc) agentLiveStatusText.textContent = desc;
-            if (agentProgressPercent) agentProgressPercent.textContent = done ? (step === 'stopped' ? 'Stopped' : 'Done ✓') : `${pct}%`;
+            if (agentProgressPercent) agentProgressPercent.textContent = needsAttention ? 'Needs Input' : (done ? (step === 'stopped' ? 'Stopped' : 'Done ✓') : `${pct}%`);
 
             if (agentRunStartedAt) {
                 const elapsedSec = (Date.now() - agentRunStartedAt) / 1000;
                 if (agentElapsedText) agentElapsedText.textContent = formatDuration(elapsedSec);
-                if (agentEtaBadge && !done) {
+                if (agentEtaBadge && !done && !needsAttention) {
                     const remaining = Math.max(0, total - processed);
                     const avgPerField = processed > 0 ? Math.max(0.8, elapsedSec / processed) : 1.4;
                     agentEtaBadge.textContent = total > 0 ? `~${formatDuration(remaining * avgPerField)} left` : 'Estimating...';
@@ -422,7 +447,23 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        if (isRunning === false || done || state === 'STOPPED' || state === 'COMPLETED') {
+        if (needsAttention) {
+            isAgentRunning = false;
+            stopEtaTimer();
+            if (agentLoaderSpinner) agentLoaderSpinner.style.display = 'none';
+            if (agentEtaBadge) agentEtaBadge.textContent = `${remainingRequiredCount || 1} required empty`;
+            if (agentStatusBadge) {
+                agentStatusBadge.textContent = 'Paused — Required';
+                agentStatusBadge.className = 'badge-pill status-idle';
+            }
+            if (btnRunAutonomousAgent) {
+                btnRunAutonomousAgent.disabled = false;
+                btnRunAutonomousAgent.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Re-run Remaining`;
+            }
+            if (btnPauseAgent) btnPauseAgent.disabled = true;
+            if (btnResumeAgent) btnResumeAgent.disabled = false;
+            if (btnContinueAgent) btnContinueAgent.disabled = false;
+        } else if (isRunning === false || done || state === 'STOPPED' || state === 'COMPLETED') {
             isAgentRunning = false;
             stopEtaTimer();
             if (agentLoaderSpinner) agentLoaderSpinner.style.display = 'none';
@@ -438,8 +479,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (btnPauseAgent) btnPauseAgent.disabled = true;
             if (btnResumeAgent) btnResumeAgent.disabled = true;
             if (btnContinueAgent) btnContinueAgent.disabled = true;
-        } else if (isRunning === true || state === 'RUNNING' || state === 'PAUSED_MANUAL' || state === 'PAUSED_WAITING_FOR_USER') {
-            const pausedNow = Boolean(isPaused || state === 'PAUSED_MANUAL' || state === 'PAUSED_WAITING_FOR_USER');
+        } else if (isRunning === true || state === 'RUNNING' || state === 'PAUSED_MANUAL' || state === 'PAUSED_WAITING_FOR_USER' || status === 'PAUSED') {
+            const pausedNow = Boolean(isPaused || status === 'PAUSED' || state === 'PAUSED_MANUAL' || state === 'PAUSED_WAITING_FOR_USER');
             if (!isAgentRunning) {
                 agentRunStartedAt = Date.now();
                 startEtaTimer();
@@ -466,7 +507,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
         chrome.runtime.onMessage.addListener((msg) => {
             if (!msg) return;
-            if (msg.type === 'AGENT_PROGRESS') {
+            if (msg.type === 'AGENT_PROGRESS' || msg.type === 'AGENT_STATE_CHANGE') {
                 updateProgressUI(msg);
             } else if (msg.type === 'AGENT_SESSION_UPDATE' && msg.session) {
                 updateProgressUI({
@@ -478,6 +519,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
     }
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.onChanged) {
+        chrome.storage.session.onChanged.addListener((changes) => {
+            if (changes?.jobOrbitAgentState?.newValue) {
+                updateProgressUI(changes.jobOrbitAgentState.newValue);
+            }
+        });
+    }
 
     // Sync state & re-scan automatically on tab refresh or tab switch
     async function syncTabStateAndScan(retryIfEmpty = true) {
@@ -486,10 +534,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // Reset stale running badge if page refreshed and orchestrator is not running
         chrome.tabs.sendMessage(tab.id, { type: 'GET_AGENT_STATUS' }, (statusRes) => {
-            if (chrome.runtime.lastError || !statusRes || !statusRes.isRunning) {
+            if (chrome.runtime.lastError || !statusRes || (!statusRes.isRunning && statusRes.state !== 'PAUSED_NEEDS_ATTENTION' && !statusRes.isPaused)) {
                 updateProgressUI({ isRunning: false });
             } else {
-                updateProgressUI({ isRunning: true, stats: statusRes.stats });
+                updateProgressUI({
+                    isRunning: Boolean(statusRes.isRunning),
+                    isPaused: Boolean(statusRes.isPaused),
+                    state: statusRes.state,
+                    status: statusRes.isPaused ? 'PAUSED' : (statusRes.isRunning ? 'RUNNING' : 'IDLE'),
+                    stats: statusRes.stats
+                });
             }
         });
 
@@ -531,6 +585,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             isRunning: true
         });
         appendLog('🚀 Launching Autonomous Visual Agent...', 'info');
+        await ensureTabReadyWithPing(tab.id, 250);
 
         let res = await sendMessageSafe(tab.id, {
             type: 'RUN_AUTONOMOUS_AGENT',
@@ -575,14 +630,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!tab || !tab.id) return;
 
         appendLog('⚡ Executing instant autofill...', 'info');
-        chrome.tabs.sendMessage(tab.id, {
+        await ensureTabReadyWithPing(tab.id, 250);
+        const res = await sendMessageSafe(tab.id, {
             type: 'PERFORM_AUTOFILL',
             profile: currentProfile
-        }, (res) => {
-            if (res && res.success) {
-                appendLog(`Instant fill complete: ${res.filledCount || 0} fields filled.`, 'success');
-            }
         });
+        if (res && res.success) {
+            appendLog(`Instant fill complete: ${res.filledCount || 0} fields filled.`, 'success');
+        }
     });
 
     if (btnPauseAgent) {

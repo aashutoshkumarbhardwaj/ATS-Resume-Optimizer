@@ -410,7 +410,7 @@ class UniversalFormScanner {
     _isGenericPlaceholder(text) {
         const norm = String(text || '').trim().toLowerCase();
         if (!norm) return true;
-        return /^(?:select\.{0,3}|choose\.{0,3}|--|\*+|required|single\s*line\s*text|multi\s*line\s*text|text\s*box|enter\s*your\s*answer|please\s*enter\s*your\s*answer)$/i.test(norm);
+        return /^(?:select\.{0,3}|choose\.{0,3}|search\.{0,3}|type\s+to\s+search\.{0,3}|please\s+(?:select|choose).*|--|\*+|required|single\s*line\s*text|multi\s*line\s*text|text\s*box|enter\s*your\s*answer|please\s*enter\s*your\s*answer)$/i.test(norm);
     }
 
     /**
@@ -507,10 +507,23 @@ class UniversalFormScanner {
             return false;
         };
 
+        const elTypeRaw = String(el.type || '').toLowerCase();
+        const elHintStr = `${el.className || ''} ${el.id || ''} ${el.name || ''}`.toLowerCase();
+        const isExplicitCountryCombo = this.isSearchableCombobox(el) && (
+            /\b(country|dial|isd|calling)\b/i.test(elHintStr) ||
+            Boolean(typeof el.closest === 'function' && el.closest('[class*="country" i], .iti__country, [data-field*="country" i]'))
+        );
+
         let cur = el;
         for (let depth = 0; depth < 5 && cur; depth++) {
             const parent = cur.parentElement || (typeof cur.getRootNode === 'function' && cur.getRootNode()?.host) || null;
             if (!parent || ['BODY', 'HTML', 'FORM'].includes(parent.tagName)) break;
+
+            const multiInputParent = !isGroupContainer(parent);
+            if (depth > 0 && multiInputParent) {
+                if (isExplicitCountryCombo) return 'Country';
+                if (elTypeRaw === 'tel') return 'Phone';
+            }
 
             // Check immediate preceding sibling of cur (e.g. <label>Email *</label><input> or <th>Email</th><td><input></td>)
             let prev = cur.previousElementSibling;
@@ -518,13 +531,18 @@ class UniversalFormScanner {
                 const hasInnerField = prev.querySelector?.('input:not([type="hidden"]), select, textarea, [role="combobox"]');
                 if (!hasInnerField && ['LABEL', 'SPAN', 'DIV', 'P', 'DT', 'TH', 'LEGEND', 'H1', 'H2', 'H3', 'H4', 'STRONG'].includes(prev.tagName)) {
                     const txt = this._cleanLabel(prev.textContent || prev.innerText || '');
-                    if (txt && txt.length <= 180 && !this._isGenericPlaceholder(txt)) return txt;
+                    if (txt && txt.length <= 180 && !this._isGenericPlaceholder(txt)) {
+                        if (!(isExplicitCountryCombo && /\b(phone|mobile|telephone)\b/i.test(txt) && !/\bcountry\b/i.test(txt)) &&
+                            !(elTypeRaw === 'tel' && /\bcountry\b/i.test(txt) && !/\b(phone|mobile|telephone)\b/i.test(txt))) {
+                            return txt;
+                        }
+                    }
                 }
                 prev = prev.previousElementSibling;
             }
 
             // Check inside parent ONLY if parent scopes a single control or homogeneous radio group
-            if (isGroupContainer(parent) && typeof parent.querySelectorAll === 'function') {
+            if (!multiInputParent && typeof parent.querySelectorAll === 'function') {
                 const headers = Array.from(parent.querySelectorAll('label, .field-label, .label, legend, dt, th, [class*="label" i], [class*="title" i], [class*="question" i]') || []);
                 for (const h of headers) {
                     if (h === el || h.contains?.(el)) continue;
@@ -546,11 +564,17 @@ class UniversalFormScanner {
             if (txt && !this._isGenericPlaceholder(txt)) return txt;
         }
 
-        // 6. placeholder / name / autocomplete fallback
+        // 6. placeholder / name / autocomplete / semantic container fallback (isolates side-by-side Country & Phone)
         const acLabel = this._labelFromAutocomplete(el.getAttribute?.('autocomplete'));
         const ph = this._cleanLabel(el.placeholder || el.getAttribute?.('placeholder') || '');
         if (ph && !this._isGenericPlaceholder(ph)) return ph;
         if (acLabel) return acLabel;
+
+        const elTypeLow = String(el.type || '').toLowerCase();
+        if (elTypeLow === 'tel') return 'Phone';
+        if (this.isSearchableCombobox(el) && typeof el.closest === 'function' && el.closest('[class*="country" i], .iti__country, [data-field*="country" i]')) {
+            return 'Country';
+        }
 
         const rawName = this._cleanLabel((el.name || el.id || '').replace(/[_-]+/g, ' '));
         if (rawName && !this._isGenericPlaceholder(rawName)) return rawName;

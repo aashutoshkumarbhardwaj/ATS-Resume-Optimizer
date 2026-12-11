@@ -26,6 +26,81 @@ window.UnifiedAutofillButton = class {
         this.lastFocusedField = null;
         this.lastFocusedAt = 0;
         this._focusTrackingAttached = false;
+        this._teardownCleanups = [];
+        this._isDestroyed = false;
+
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            this._onOrphanTeardown = () => this.destroy();
+            window.addEventListener('ats-agent-orphan-teardown', this._onOrphanTeardown);
+        }
+    }
+
+    _safeStorageGet(keys, cb) {
+        if (typeof window !== 'undefined' && window.jobOrbitBridge) {
+            return window.jobOrbitBridge.safeStorageGet(keys, cb);
+        }
+        try {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.local?.get) {
+                chrome.storage.local.get(keys, (res) => {
+                    if (chrome.runtime?.lastError) return cb({});
+                    cb(res || {});
+                });
+                return true;
+            }
+        } catch (e) {}
+        cb({});
+        return false;
+    }
+
+    _safeStorageSet(data, cb) {
+        if (typeof window !== 'undefined' && window.jobOrbitBridge) {
+            return window.jobOrbitBridge.safeStorageSet(data, cb);
+        }
+        try {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.local?.set) {
+                chrome.storage.local.set(data, () => {
+                    void chrome.runtime?.lastError;
+                    if (cb) cb(true);
+                });
+                return true;
+            }
+        } catch (e) {}
+        if (cb) cb(false);
+        return false;
+    }
+
+    _safeSendRuntime(msg, cb) {
+        if (typeof window !== 'undefined' && window.jobOrbitBridge) {
+            return window.jobOrbitBridge.safeSendMessage(msg, cb);
+        }
+        try {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime?.sendMessage) {
+                chrome.runtime.sendMessage(msg, (res) => {
+                    void chrome.runtime?.lastError;
+                    if (cb) cb(res);
+                });
+                return true;
+            }
+        } catch (e) {}
+        if (cb) cb(null);
+        return false;
+    }
+
+    destroy() {
+        if (this._isDestroyed) return;
+        this._isDestroyed = true;
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function' && this._onOrphanTeardown) {
+            try { window.removeEventListener('ats-agent-orphan-teardown', this._onOrphanTeardown); } catch (e) {}
+        }
+        this.stopMonitoring();
+        for (const fn of this._teardownCleanups) {
+            try { fn(); } catch (e) {}
+        }
+        this._teardownCleanups = [];
+        try { this.remove(); } catch (e) {}
+        if (typeof window !== 'undefined' && window.__unifiedAutofillButtonInstance === this) {
+            window.__unifiedAutofillButtonInstance = null;
+        }
     }
 
     /**
@@ -120,7 +195,7 @@ window.UnifiedAutofillButton = class {
             return this.isExtensionUiElement(e?.target);
         };
 
-        document.addEventListener('focusin', (e) => {
+        const onFocusIn = (e) => {
             if (isEventInExtensionUi(e)) return;
             const ctrl = this.resolveFormFieldTarget(e.target);
             if (ctrl) {
@@ -128,9 +203,8 @@ window.UnifiedAutofillButton = class {
                 this.lastFocusedAt = Date.now();
                 if (typeof window !== 'undefined') window.__jobOrbitLastFocusedField = ctrl;
             }
-        }, true);
-
-        document.addEventListener('click', (e) => {
+        };
+        const onDocClick = (e) => {
             if (isEventInExtensionUi(e)) return;
             const ctrl = this.resolveFormFieldTarget(e.target);
             if (ctrl) {
@@ -142,15 +216,23 @@ window.UnifiedAutofillButton = class {
                 this.lastFocusedAt = 0;
                 if (typeof window !== 'undefined') window.__jobOrbitLastFocusedField = null;
             }
-        }, true);
-
-        document.addEventListener('keydown', (e) => {
+        };
+        const onKeyDown = (e) => {
             if (e.key === 'Escape') {
                 this.lastFocusedField = null;
                 this.lastFocusedAt = 0;
                 if (typeof window !== 'undefined') window.__jobOrbitLastFocusedField = null;
             }
-        }, true);
+        };
+
+        document.addEventListener('focusin', onFocusIn, true);
+        document.addEventListener('click', onDocClick, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        this._teardownCleanups.push(() => {
+            try { document.removeEventListener('focusin', onFocusIn, true); } catch (e) {}
+            try { document.removeEventListener('click', onDocClick, true); } catch (e) {}
+            try { document.removeEventListener('keydown', onKeyDown, true); } catch (e) {}
+        });
     }
 
     /**
@@ -177,8 +259,11 @@ window.UnifiedAutofillButton = class {
         this.startMonitoring();
         this.setupStorageListeners();
         // Clear any old active session flag on page load so reload NEVER auto-starts
-        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.remove(['autonomousAgentSession']);
+        if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage && chrome.storage.local) {
+            try { chrome.storage.local.remove(['autonomousAgentSession']); } catch (e) {}
+        }
+        if (typeof window !== 'undefined' && window.jobOrbitBridge) {
+            window.jobOrbitBridge.registerCleanup(() => this.destroy());
         }
         console.log('[UnifiedButton] ✅ Initialized successfully');
     }
@@ -717,6 +802,10 @@ window.UnifiedAutofillButton = class {
             minPill.addEventListener('pointerdown', onPointerDown);
             window.addEventListener('pointermove', onPointerMove);
             window.addEventListener('pointerup', onPointerUp);
+            this._teardownCleanups.push(() => {
+                try { window.removeEventListener('pointermove', onPointerMove); } catch (e) {}
+                try { window.removeEventListener('pointerup', onPointerUp); } catch (e) {}
+            });
 
             // Attach event listeners
             agentBtn.addEventListener('click', () => {
@@ -725,38 +814,43 @@ window.UnifiedAutofillButton = class {
                     this.stopAutonomousAgent();
                 } else {
                     // Synchronously request Chrome Side Panel open while user-gesture token is active
-                    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-                        try { chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }, () => { void chrome.runtime?.lastError; }); } catch (e) {}
-                    }
+                    this._safeSendRuntime({ type: 'OPEN_SIDE_PANEL' });
                     this.performAutofill(toast, agentBtn, wrapper, 'autonomous');
                 }
             });
             if (agentPauseBtn) {
                 agentPauseBtn.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    const orch = (typeof window !== 'undefined' && window.__autonomousAgentOrchestratorInstance) || this.activeOrchestrator;
-                    if (!orch) return;
-                    if (orch.state === 'PAUSED_MANUAL' || orch.state === 'PAUSED_WAITING_FOR_USER' || orch.isPaused) {
-                        orch.resume?.();
+                    const orch = (typeof window !== 'undefined' && window.__autonomousAgentOrchestratorInstance)
+                        || this.activeOrchestrator?.autonomousOrchestrator
+                        || this.activeOrchestrator;
+                    const pausedNow = Boolean(orch && (orch.state === 'PAUSED_MANUAL' || orch.state === 'PAUSED_WAITING_FOR_USER' || orch.state === 'PAUSED_NEEDS_ATTENTION' || orch.isPaused));
+                    if (orch) {
+                        if (pausedNow) orch.resume?.();
+                        else orch.pause?.();
                     } else {
-                        orch.pause?.();
+                        this._safeSendRuntime({ type: pausedNow ? 'RESUME_AGENT' : 'PAUSE_AGENT' });
                     }
                 });
             }
             if (agentContinueBtn) {
                 agentContinueBtn.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    const orch = (typeof window !== 'undefined' && window.__autonomousAgentOrchestratorInstance) || this.activeOrchestrator;
+                    const orch = (typeof window !== 'undefined' && window.__autonomousAgentOrchestratorInstance)
+                        || this.activeOrchestrator?.autonomousOrchestrator
+                        || this.activeOrchestrator;
                     if (orch && typeof orch.continueOrSkip === 'function') {
                         orch.continueOrSkip();
+                    } else {
+                        this._safeSendRuntime({ type: 'CONTINUE_AGENT' });
                     }
                 });
             }
             if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-                window.addEventListener('joborbit-agent-state', (ev) => {
-                    const detail = ev?.detail || {};
+                const syncToolbarState = (detail = {}) => {
                     const st = detail.state || 'IDLE';
-                    const active = detail.isRunning && st !== 'STOPPED' && st !== 'IDLE' && st !== 'COMPLETED';
+                    const isPausedState = Boolean(detail.status === 'PAUSED' || detail.isPaused || st === 'PAUSED_MANUAL' || st === 'PAUSED_WAITING_FOR_USER' || st === 'PAUSED_NEEDS_ATTENTION');
+                    const active = Boolean((detail.isRunning || isPausedState) && st !== 'STOPPED' && st !== 'IDLE' && st !== 'COMPLETED');
                     if (active && this.agentState !== 'running') {
                         this.setRunningState(true);
                     } else if (!active && this.agentState === 'running') {
@@ -764,12 +858,30 @@ window.UnifiedAutofillButton = class {
                     }
                     if (this.agentPauseBtn) {
                         this.agentPauseBtn.style.display = active ? 'flex' : 'none';
-                        this.agentPauseBtn.textContent = (st === 'PAUSED_MANUAL' || st === 'PAUSED_WAITING_FOR_USER') ? '▶ Resume' : '⏸ Pause';
+                        this.agentPauseBtn.textContent = isPausedState ? '▶ Resume' : '⏸ Pause';
                     }
                     if (this.agentContinueBtn) {
-                        this.agentContinueBtn.style.display = (st === 'PAUSED_WAITING_FOR_USER' || st === 'PAUSED_MANUAL') ? 'flex' : 'none';
+                        this.agentContinueBtn.style.display = isPausedState ? 'flex' : 'none';
                     }
+                };
+                const onAgentStateEv = (ev) => syncToolbarState(ev?.detail || {});
+                window.addEventListener('joborbit-agent-state', onAgentStateEv);
+                this._teardownCleanups.push(() => {
+                    try { window.removeEventListener('joborbit-agent-state', onAgentStateEv); } catch (e) {}
                 });
+                try {
+                    if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.session?.onChanged) {
+                        const onSessChange = (changes) => {
+                            if (!this._isDestroyed && changes?.jobOrbitAgentState?.newValue) {
+                                syncToolbarState(changes.jobOrbitAgentState.newValue);
+                            }
+                        };
+                        chrome.storage.session.onChanged.addListener(onSessChange);
+                        this._teardownCleanups.push(() => {
+                            try { chrome.storage?.session?.onChanged?.removeListener?.(onSessChange); } catch (e) {}
+                        });
+                    }
+                } catch (e) {}
             }
             instantBtn.addEventListener('click', () => {
                 if (didMove) return;
@@ -782,12 +894,10 @@ window.UnifiedAutofillButton = class {
                     const currentlyCustom = /Custom/i.test(queueFilterToggleBtn.textContent || '');
                     const nextSource = currentlyCustom ? 'page' : 'custom';
                     queueFilterToggleBtn.textContent = `Filters: ${nextSource === 'custom' ? 'Custom' : 'Page'}`;
-                    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-                        chrome.storage.local.get(['linkedinQueueSettings'], (res) => {
-                            const updated = Object.assign({ filterSource: 'page' }, res?.linkedinQueueSettings || {}, { filterSource: nextSource });
-                            chrome.storage.local.set({ linkedinQueueSettings: updated });
-                        });
-                    }
+                    this._safeStorageGet(['linkedinQueueSettings'], (res) => {
+                        const updated = Object.assign({ filterSource: 'page' }, res?.linkedinQueueSettings || {}, { filterSource: nextSource });
+                        this._safeStorageSet({ linkedinQueueSettings: updated });
+                    });
                     this.showToast(toast, `LinkedIn Queue: Using ${nextSource === 'custom' ? 'Custom Filters' : 'Active Page Filters'}`, 'info');
                 });
             }
@@ -1048,8 +1158,9 @@ window.UnifiedAutofillButton = class {
      */
     setupStorageListeners() {
         try {
-            if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.onChanged) return;
-            chrome.storage.onChanged.addListener((changes, area) => {
+            if (typeof chrome === 'undefined' || !chrome.runtime?.id || !chrome.storage || !chrome.storage.onChanged) return;
+            const onChanged = (changes, area) => {
+                if (this._isDestroyed) return;
                 if (area === 'local' && changes.autonomousAgentSession) {
                     const newVal = changes.autonomousAgentSession.newValue;
                     if (newVal && newVal.isActive === false && this.agentState === 'running') {
@@ -1057,15 +1168,19 @@ window.UnifiedAutofillButton = class {
                         this.setRunningState(false);
                     }
                 }
+            };
+            chrome.storage.onChanged.addListener(onChanged);
+            this._teardownCleanups.push(() => {
+                try { chrome.storage?.onChanged?.removeListener?.(onChanged); } catch (e) {}
             });
         } catch (e) {}
     }
 
     /**
-     * Perform autofill action - DIRECT ORCHESTRATOR CALL
-     * NO MESSAGING - button is in content script context, calls orchestrator directly
+     * Perform autofill action - DIRECT ORCHESTRATOR CALL + SUBFRAME BROADCAST
      */
     performAutofill(toastEl, btnEl, wrapperEl, mode = 'autonomous', customOptions = {}) {
+        if (this._isDestroyed) return;
         if (this.isProcessing && !customOptions.resumeSession) {
             console.log('[UnifiedButton] ⏳ Autofill already in progress, ignoring duplicate call');
             return;
@@ -1095,11 +1210,22 @@ window.UnifiedAutofillButton = class {
         }
         
         try {
-            // Get profile from storage (check multiple storage keys)
-            chrome.storage.local.get(['autofillProfile', 'userProfile', 'user_profile', 'profile', 'candidate_profile', 'activePersona'], (result) => {
+            // Get profile from storage safely via ExtensionBridge (handles context invalidation gracefully)
+            this._safeStorageGet(['autofillProfile', 'userProfile', 'user_profile', 'profile', 'candidate_profile', 'activePersona'], (result) => {
+                if (this._isDestroyed) return;
                 const profile = result.activePersona || result.autofillProfile || result.userProfile || result.user_profile || result.profile || result.candidate_profile || {};
                 
                 console.log('[UnifiedButton] 📦 Profile:', profile ? `present (${Object.keys(profile).length} keys)` : 'EMPTY');
+
+                // Coordinate subframes (Greenhouse, Lever, Workday, SmartRecruiters, Zoho iframes) when triggered from top frame
+                if (typeof window !== 'undefined' && window.self === window.top && !customOptions.skipIframeBroadcast && !capturedTarget) {
+                    this._safeSendRuntime({
+                        type: 'BROADCAST_FILL_FRAMES',
+                        excludeTopFrame: true,
+                        mode,
+                        profile
+                    });
+                }
                 
                 // Call AutofillOrchestrator directly - no messaging!
                 console.log(`[UnifiedButton] 🚀 Calling AutofillOrchestrator in ${mode} mode...`);
@@ -1164,6 +1290,14 @@ window.UnifiedAutofillButton = class {
      */
     startMonitoring() {
         this.monitorIntervalId = setInterval(() => {
+            if (this._isDestroyed) {
+                this.stopMonitoring();
+                return;
+            }
+            if (typeof window !== 'undefined' && window.jobOrbitBridge && !window.jobOrbitBridge.isContextValid()) {
+                this.destroy();
+                return;
+            }
             const button = document.getElementById(this.buttonId);
             if (!button) {
                 console.log('[UnifiedButton] Button missing, re-injecting...');
@@ -1190,7 +1324,7 @@ window.UnifiedAutofillButton = class {
         if (button) {
             button.classList.remove('hidden');
         }
-        chrome.storage.local.set({ autofillButtonHidden: false });
+        this._safeStorageSet({ autofillButtonHidden: false });
         console.log('[UnifiedButton] Button shown');
     }
 
@@ -1222,7 +1356,7 @@ window.UnifiedAutofillButton = class {
      */
     async loadPreferences() {
         return new Promise((resolve) => {
-            chrome.storage.local.get(['autofillButtonHidden'], (result) => {
+            this._safeStorageGet(['autofillButtonHidden'], () => {
                 resolve();
             });
         });

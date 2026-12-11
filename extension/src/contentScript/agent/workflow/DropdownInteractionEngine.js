@@ -140,16 +140,22 @@ var DropdownInteractionEngine = (typeof window !== 'undefined' && window.Dropdow
             const elB = b.element || b;
             if (!elA || !elB) return 0;
 
-            // Priority 1: Bounding rect vertical position
+            // Priority 1: Bounding rect vertical document position
             if (typeof elA.getBoundingClientRect === 'function' && typeof elB.getBoundingClientRect === 'function') {
                 try {
+                    const scrollY = (typeof window !== 'undefined' && typeof window.scrollY === 'number') ? window.scrollY : 0;
+                    const scrollX = (typeof window !== 'undefined' && typeof window.scrollX === 'number') ? window.scrollX : 0;
                     const rA = elA.getBoundingClientRect();
                     const rB = elB.getBoundingClientRect();
+                    const topA = (rA.top || 0) + scrollY;
+                    const topB = (rB.top || 0) + scrollY;
+                    const leftA = (rA.left || 0) + scrollX;
+                    const leftB = (rB.left || 0) + scrollX;
                     // Vertical difference threshold: fields within 10px vertically are sorted left-to-right
-                    if (Math.abs(rA.top - rB.top) > 10) {
-                        return rA.top - rB.top;
+                    if (Math.abs(topA - topB) > 10) {
+                        return topA - topB;
                     }
-                    return rA.left - rB.left;
+                    return leftA - leftB;
                 } catch (e) {}
             }
 

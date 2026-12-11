@@ -436,37 +436,14 @@ class ApplicationUnderstandingEngine {
             }
         }
 
-        // 1. Check dedicated question containers across Shadow DOM boundaries
-        const questionContainer = this.closestCrossingShadow(
-            element,
-            '[data-automation-id="questionItem"], [data-item-id], .office-form-question, .freebirdFormviewerViewNumberedItemContainer, [role="listitem"], .form-group, .field, [class*="questionItem"], [class*="question" i], [data-test*="question" i], [data-qa*="question" i], spl-input, spl-textarea, spl-select, spl-radio-group'
-        );
-        if (questionContainer) {
-            const titleEls = questionContainer.querySelectorAll('[data-automation-id="questionTitle"], [role="heading"], h1, h2, h3, h4, label, .office-form-question-title, [class*="questionTitle"], [class*="question-text" i], [class*="title" i], [class*="label" i]');
-            for (const titleEl of titleEls) {
-                if (titleEl === element || (typeof titleEl.contains === 'function' && titleEl.contains(element))) continue;
-                const titleText = this.stripQuestionNoise(titleEl.textContent);
-                if (titleText && !this.isGenericLabel(titleText)) return titleText;
-            }
-            // Check previous sibling of the custom element / container if title wasn't inside
-            let prev = questionContainer.previousElementSibling;
-            for (let s = 0; s < 2 && prev; s++) {
-                if (!prev.querySelector || !prev.querySelector('input, select, textarea')) {
-                    const prevText = this.stripQuestionNoise(prev.textContent);
-                    if (prevText && prevText.length < 500 && !this.isGenericLabel(prevText)) return prevText;
-                }
-                prev = prev.previousElementSibling;
-            }
-            const containerText = this.stripQuestionNoise((questionContainer.textContent || '').replace(element.textContent || '', ''));
-            if (containerText && containerText.length < 500 && !this.isGenericLabel(containerText)) return containerText;
-        }
-
-        // 2. Try associated HTML label (within root node or document)
+        // 1. Direct control label associations first (prevents composite containers like Country * + Phone * from colliding)
+        // 1a. Try associated HTML label (<label for="id">)
         if (element.id) {
             const searchRoot = root && typeof root.querySelector === 'function' ? root : document;
-            let label = searchRoot.querySelector(`label[for="${element.id}"]`);
+            const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(element.id) : element.id;
+            let label = searchRoot.querySelector(`label[for="${escId}"]`);
             if (!label && searchRoot !== document) {
-                label = document.querySelector(`label[for="${element.id}"]`);
+                label = document.querySelector(`label[for="${escId}"]`);
             }
             if (label) {
                 const text = this.stripQuestionNoise(label.textContent);
@@ -474,14 +451,14 @@ class ApplicationUnderstandingEngine {
             }
         }
 
-        // 3. Try parent label (crossing Shadow DOM)
+        // 1b. Try wrapping <label> (crossing Shadow DOM)
         const parentLabel = this.closestCrossingShadow(element, 'label');
         if (parentLabel) {
             const text = this.stripQuestionNoise(parentLabel.textContent.replace(element.textContent || '', ''));
             if (text && !this.isGenericLabel(text)) return text;
         }
 
-        // 4. Try aria-labelledby (handles multi-id lists, filters out boilerplate helper IDs)
+        // 1c. Try aria-labelledby (handles multi-id lists, filters out boilerplate helper IDs)
         const labelledBy = element.getAttribute('aria-labelledby');
         if (labelledBy) {
             const ids = labelledBy.split(/\s+/).filter(Boolean);
@@ -492,16 +469,53 @@ class ApplicationUnderstandingEngine {
             if (textParts.length > 0) return textParts.join(' ');
         }
 
-        // 5. Try aria-label (skip generic screen-reader types like "Single line text")
+        // 1d. Try aria-label (skip generic screen-reader types like "Single line text" or "Select...")
         const ariaLabel = element.getAttribute('aria-label');
         if (ariaLabel) {
             const cleanAria = this.stripQuestionNoise(ariaLabel);
             if (cleanAria && !this.isGenericLabel(cleanAria)) return cleanAria;
         }
 
-        // 6. Look for nearby text across Shadow DOM BEFORE falling back to placeholder/name/id
+        // 2. Check dedicated question containers ONLY when container does not hold multiple independent non-radio controls
+        const questionContainer = this.closestCrossingShadow(
+            element,
+            '[data-automation-id="questionItem"], [data-item-id], .office-form-question, .freebirdFormviewerViewNumberedItemContainer, [role="listitem"], .form-group, .field, [class*="questionItem"], [class*="question" i], [data-test*="question" i], [data-qa*="question" i], spl-input, spl-textarea, spl-select, spl-radio-group'
+        );
+        if (questionContainer) {
+            const innerControls = typeof questionContainer.querySelectorAll === 'function'
+                ? Array.from(questionContainer.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([aria-hidden="true"]), select:not([aria-hidden="true"]), textarea:not([aria-hidden="true"]), [role="combobox"]'))
+                : [];
+            const isCompositeMultiControl = innerControls.length > 1;
+            if (!isCompositeMultiControl) {
+                const titleEls = questionContainer.querySelectorAll('[data-automation-id="questionTitle"], [role="heading"], h1, h2, h3, h4, label, .office-form-question-title, [class*="questionTitle"], [class*="question-text" i], [class*="title" i], [class*="label" i]');
+                for (const titleEl of titleEls) {
+                    if (titleEl === element || (typeof titleEl.contains === 'function' && titleEl.contains(element))) continue;
+                    const titleText = this.stripQuestionNoise(titleEl.textContent);
+                    if (titleText && !this.isGenericLabel(titleText)) return titleText;
+                }
+                // Check previous sibling of the custom element / container if title wasn't inside
+                let prev = questionContainer.previousElementSibling;
+                for (let s = 0; s < 2 && prev; s++) {
+                    if (!prev.querySelector || !prev.querySelector('input, select, textarea')) {
+                        const prevText = this.stripQuestionNoise(prev.textContent);
+                        if (prevText && prevText.length < 500 && !this.isGenericLabel(prevText)) return prevText;
+                    }
+                    prev = prev.previousElementSibling;
+                }
+                const containerText = this.stripQuestionNoise((questionContainer.textContent || '').replace(element.textContent || '', ''));
+                if (containerText && containerText.length < 500 && !this.isGenericLabel(containerText)) return containerText;
+            }
+        }
+
+        // 3. Look for nearby text across Shadow DOM BEFORE falling back to placeholder/name/id
         const nearby = this.extractNearbyText(element);
         if (nearby && !this.isGenericLabel(nearby)) return nearby;
+
+        // 4. Composite Country / Phone semantic isolation fallback
+        if (String(element.type || '').toLowerCase() === 'tel') return 'Phone';
+        if (this.isSearchableCombobox(element) && typeof element.closest === 'function' && element.closest('[class*="country" i], .iti__country, [data-field*="country" i]')) {
+            return 'Country';
+        }
 
         // 7. Try placeholder (if non-generic)
         if (element.placeholder) {
@@ -522,16 +536,36 @@ class ApplicationUnderstandingEngine {
      * Extract nearby text to determine field label (crosses Shadow DOM + 2D visual proximity)
      */
     extractNearbyText(element) {
-        // Walk up parents (up to 6 levels, crossing Shadow DOM) to look for question text
+        // Check immediate previous sibling directly first (e.g. <label>Phone *</label><input type="tel"> inside composite group)
+        let directPrev = element.previousElementSibling;
+        while (directPrev && directPrev.tagName !== 'FORM') {
+            if (!directPrev.querySelector || !directPrev.querySelector('input:not([type="hidden"]), select, textarea, [role="combobox"]')) {
+                if (['LABEL', 'SPAN', 'DIV', 'P', 'DT', 'TH', 'LEGEND', 'STRONG'].includes(directPrev.tagName)) {
+                    const text = this.stripQuestionNoise(directPrev.textContent);
+                    if (text && text.length < 500 && !this.isGenericLabel(text)) {
+                        return text;
+                    }
+                }
+            }
+            directPrev = directPrev.previousElementSibling;
+        }
+
+        // Walk up parents (up to 6 levels, crossing Shadow DOM) ONLY while container encloses at most 1 non-radio control
         let parent = this.getParentCrossingShadow(element);
         for (let i = 0; i < 6 && parent; i++) {
             if (parent.tagName === 'BODY' || parent.tagName === 'HTML' || parent.tagName === 'FORM') break;
+            const innerControls = typeof parent.querySelectorAll === 'function'
+                ? Array.from(parent.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([aria-hidden="true"]), select:not([aria-hidden="true"]), textarea:not([aria-hidden="true"]), [role="combobox"]'))
+                : [];
+            if (innerControls.length > 1) {
+                break;
+            }
             if (typeof parent.querySelectorAll === 'function') {
                 const titleEls = parent.querySelectorAll('[role="heading"], h1, h2, h3, h4, label, p, [class*="title" i], [class*="label" i], [class*="question" i]');
                 for (const titleEl of titleEls) {
                     if (titleEl === element || (typeof titleEl.contains === 'function' && titleEl.contains(element))) continue;
                     const titleText = this.stripQuestionNoise(titleEl.textContent);
-                    if (titleText && titleText.length < 500 && !this.isGenericLabel(titleText)) return titleText;
+                    if (titleText && textLenValid(titleText) && !this.isGenericLabel(titleText)) return titleText;
                 }
             }
             // Check previous sibling of parent (very common when label/question sits above <spl-input> wrapper)
@@ -549,17 +583,8 @@ class ApplicationUnderstandingEngine {
             parent = this.getParentCrossingShadow(parent);
         }
 
-        // Check previous sibling directly
-        let sibling = element.previousElementSibling;
-        while (sibling && sibling.tagName !== 'FORM') {
-            const text = this.stripQuestionNoise(sibling.textContent);
-            if (text && text.length < 500 && !this.isGenericLabel(text)) {
-                return text;
-            }
-            sibling = sibling.previousElementSibling;
-        }
-
         return '';
+        function textLenValid(t) { return t.length < 500; }
     }
 
     /**
@@ -696,6 +721,14 @@ class ApplicationUnderstandingEngine {
             if (txt.length > 15) chunks.push(txt);
         }
         return chunks.join(' ').trim().slice(0, 600);
+    }
+
+    extractAllRadioGroups(root = typeof document !== 'undefined' ? document : null) {
+        if (this.snapshotEngine && typeof this.snapshotEngine.extractAllRadioGroups === 'function') {
+            const snapGroups = this.snapshotEngine.extractAllRadioGroups(root);
+            if (snapGroups && snapGroups.length > 0) return snapGroups;
+        }
+        return this.extractChoiceGroups(root).filter(g => g.type === 'radio');
     }
 
     /**

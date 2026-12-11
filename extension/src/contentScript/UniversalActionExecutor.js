@@ -56,6 +56,17 @@
             const label = descriptor?.accessibleName || descriptor?.label || '';
             const intent = intentOverride || descriptor?.intent || '';
 
+            const isChoiceWithOptions = Boolean(
+                descriptor?.role === 'radiogroup' ||
+                descriptor?.type === 'radio' ||
+                descriptor?.fieldKind === 'yes_no' ||
+                descriptor?.fieldKind === 'radio_group' ||
+                (Array.isArray(descriptor?.options) && descriptor.options.some(o => {
+                    const t = String(typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).trim().toLowerCase();
+                    return t === valStr.toLowerCase();
+                }))
+            );
+
             if (this.brain && typeof this.brain.isValidAnswerForField === 'function') {
                 const qKind = typeof this.brain.classifyQuestionKind === 'function'
                     ? this.brain.classifyQuestionKind(label, descriptor || {})
@@ -64,7 +75,7 @@
                     return false;
                 }
             }
-            if (typeof this._validateFieldValue === 'function' && intent) {
+            if (!isChoiceWithOptions && typeof this._validateFieldValue === 'function' && intent) {
                 if (!this._validateFieldValue(intent, valStr, { usedValues })) {
                     return false;
                 }
@@ -135,6 +146,245 @@
             return opts.slice(0, 8);
         }
 
+        _markSkippedRadioGroup(descriptor, el) {
+            if (!this.skippedRadioGroups) this.skippedRadioGroups = new Set();
+            if (descriptor?.uid) {
+                this.skippedRadioGroups.add(descriptor.uid);
+                this.orchestrator?.skippedRadioGroups?.add?.(descriptor.uid);
+                this.orchestrator?.sessionSkippedUids?.add?.(descriptor.uid);
+            }
+            const targetOutlineEl = descriptor?.groupEl || el;
+            if (targetOutlineEl && targetOutlineEl.style) {
+                try { targetOutlineEl.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) {}
+            }
+        }
+
+        /**
+         * Phase 3: Multi-Layer Progressive Radio Click & Verification
+         * Scrolls into view, checks selection state after each layer, and stops immediately once selected:
+         * 1. Full pointer & mouse sequence (pointerover, mouseover, pointerdown, mousedown, focus, mouseup, click) with center (clientX, clientY)
+         * 2. Direct input.click() + HTMLInputElement.prototype checked setter + bubbling input/change/ngModelChange events
+         * 3. WAI-ARIA Space keydown/keyup activation on focused radio element
+         * 4. Optional CDP trusted hardware click (CDP_TRUSTED_CLICK) when Enhanced Compatibility Mode is enabled
+         */
+        async forceSelectRadioOption(option, options = {}) {
+            if (!option) return false;
+            const rawTarget = option.clickTargetEl || option.ariaRadioEl || option.inputEl;
+            const inputEl = option.inputEl || null;
+            const ariaRadioEl = option.ariaRadioEl || (rawTarget?.getAttribute?.('role') === 'radio' ? rawTarget : null);
+
+            // Avoid targets with pointer-events: none unless no fallback exists
+            let clickTargetEl = rawTarget;
+            const hasPointerNone = (node) => {
+                if (!node) return false;
+                try {
+                    if (node.style?.pointerEvents === 'none') return true;
+                    if (typeof getComputedStyle === 'function' && typeof window !== 'undefined' && node instanceof (window.Element || Object)) {
+                        return getComputedStyle(node)?.pointerEvents === 'none';
+                    }
+                } catch (e) {}
+                return false;
+            };
+            if (clickTargetEl && hasPointerNone(clickTargetEl)) {
+                clickTargetEl = ariaRadioEl && !hasPointerNone(ariaRadioEl)
+                    ? ariaRadioEl
+                    : (inputEl && !hasPointerNone(inputEl) ? inputEl : (clickTargetEl.parentElement || clickTargetEl));
+            }
+
+            if (!clickTargetEl && !inputEl) return false;
+
+            const isOptionSelected = () => Boolean(
+                inputEl?.checked === true ||
+                ariaRadioEl?.getAttribute?.('aria-checked') === 'true' ||
+                clickTargetEl?.getAttribute?.('aria-checked') === 'true' ||
+                clickTargetEl?.getAttribute?.('aria-pressed') === 'true' ||
+                clickTargetEl?.classList?.contains?.('selected') ||
+                ariaRadioEl?.classList?.contains?.('selected')
+            );
+
+            if (isOptionSelected()) return true;
+
+            const sleepMs = (ms) => (this.cursor && typeof this.cursor.sleep === 'function')
+                ? this.cursor.sleep(ms)
+                : new Promise(r => setTimeout(r, ms));
+
+            // Scroll option container into view ONLY if outside comfortable viewport bounds
+            const scrollEl = clickTargetEl || ariaRadioEl || inputEl;
+            try {
+                if (scrollEl && typeof scrollEl.getBoundingClientRect === 'function') {
+                    const r = scrollEl.getBoundingClientRect();
+                    const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+                    if (r.top < 80 || r.bottom > Math.max(120, vh - 100)) {
+                        scrollEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                    }
+                } else {
+                    scrollEl?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                }
+            } catch (e) {}
+
+            // Compute center coordinates (clientX, clientY)
+            const rectNode = (clickTargetEl && typeof clickTargetEl.getBoundingClientRect === 'function') ? clickTargetEl : inputEl;
+            const rect = rectNode && typeof rectNode.getBoundingClientRect === 'function' ? rectNode.getBoundingClientRect() : null;
+            const clientX = rect ? Math.round((rect.left || 0) + ((rect.width || 0) / 2)) : 0;
+            const clientY = rect ? Math.round((rect.top || 0) + ((rect.height || 0) / 2)) : 0;
+
+            // Step 1: Full pointer + mouse + focus + click sequence on visible label / wrapper
+            const targetNode = clickTargetEl || inputEl;
+            if (typeof targetNode.dispatchEvent === 'function') {
+                for (const evType of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'focus', 'mouseup', 'click']) {
+                    if (evType === 'focus') {
+                        try { targetNode.focus?.(); } catch (e) {}
+                    }
+                    try {
+                        const Ctor = (evType.startsWith('pointer') && typeof PointerEvent !== 'undefined')
+                            ? PointerEvent
+                            : (typeof MouseEvent !== 'undefined' ? MouseEvent : (typeof Event !== 'undefined' ? Event : null));
+                        if (Ctor) {
+                            const evObj = new Ctor(evType, {
+                                bubbles: true,
+                                cancelable: true,
+                                clientX,
+                                clientY,
+                                view: typeof window !== 'undefined' ? window : undefined
+                            });
+                            if (typeof evObj.clientX !== 'number') {
+                                try {
+                                    Object.defineProperty(evObj, 'clientX', { value: clientX, configurable: true });
+                                    Object.defineProperty(evObj, 'clientY', { value: clientY, configurable: true });
+                                } catch (e) {}
+                            }
+                            targetNode.dispatchEvent(evObj);
+                        }
+                    } catch (e) {}
+                }
+            }
+            if (!isOptionSelected() && Object.prototype.hasOwnProperty.call(targetNode, 'click') && typeof targetNode.click === 'function') {
+                try { targetNode.click(); } catch (e) {}
+            }
+
+            if (isOptionSelected()) return true;
+            await sleepMs(options.verifyDelayMs ?? 60);
+            if (isOptionSelected()) return true;
+
+            // Step 2: Direct click + native prototype checked setter + bubbling input/change/ngModelChange on <input type="radio">
+            if (inputEl && inputEl.tagName === 'INPUT') {
+                try {
+                    if (typeof inputEl.click === 'function') inputEl.click();
+                } catch (e) {}
+                if (!isOptionSelected()) {
+                    try {
+                        const desc = (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked'))
+                            || (typeof window !== 'undefined' && window.HTMLInputElement && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'checked'));
+                        if (desc && desc.set) desc.set.call(inputEl, true);
+                        else inputEl.checked = true;
+                    } catch (e) {
+                        inputEl.checked = true;
+                    }
+                    if (typeof Event !== 'undefined' && typeof inputEl.dispatchEvent === 'function') {
+                        try { inputEl.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+                        try { inputEl.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+                        try { inputEl.dispatchEvent(new Event('ngModelChange', { bubbles: true })); } catch (e) {}
+                    }
+                }
+                if (isOptionSelected()) return true;
+                await sleepMs(options.verifyDelayMs ?? 40);
+                if (isOptionSelected()) return true;
+            }
+
+            // Step 3: WAI-ARIA Space keydown/keyup activation on focused radio / label
+            const kbdTarget = ariaRadioEl || clickTargetEl || inputEl;
+            if (kbdTarget) {
+                try { kbdTarget.focus?.(); } catch (e) {}
+                const KbdCtor = typeof KeyboardEvent !== 'undefined' ? KeyboardEvent : Event;
+                try {
+                    kbdTarget.dispatchEvent?.(new KbdCtor('keydown', { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true, cancelable: true }));
+                    kbdTarget.dispatchEvent?.(new KbdCtor('keyup', { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true, cancelable: true }));
+                } catch (e) {}
+                if (isOptionSelected()) return true;
+                await sleepMs(40);
+                if (isOptionSelected()) return true;
+            }
+
+            // Step 4: Optional CDP hardware-trusted click escalation when Enhanced Compatibility Mode is enabled
+            const cdpEnabled = await this.isEnhancedCompatibilityEnabled(options);
+            if (cdpEnabled && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                const sendMsg = (msg) => {
+                    if (typeof window !== 'undefined' && window.jobOrbitBridge) {
+                        return window.jobOrbitBridge.sendMessageAsync(msg);
+                    }
+                    return new Promise((resolve) => {
+                        try {
+                            chrome.runtime.sendMessage(msg, (res) => {
+                                void chrome.runtime?.lastError;
+                                resolve(res || { success: false });
+                            });
+                        } catch (e) { resolve({ success: false }); }
+                    });
+                };
+                const cdpRes = await sendMsg({ type: 'CDP_TRUSTED_CLICK', x: clientX, y: clientY, oneShot: true });
+                if (cdpRes && cdpRes.success) {
+                    await sleepMs(60);
+                    if (isOptionSelected()) return true;
+                }
+            }
+
+            return isOptionSelected();
+        }
+
+        async selectRadioOption(groupDescriptor, targetValue, options = {}) {
+            const choiceItems = Array.isArray(groupDescriptor?.options) ? groupDescriptor.options : [];
+            if (choiceItems.length === 0 || targetValue === null || targetValue === undefined || String(targetValue).trim() === '') {
+                return { success: false, skipped: true, reason: 'no_profile_evidence' };
+            }
+
+            const want = String(targetValue).trim().toLowerCase();
+            const labelOf = (o) => String(o.optionLabel || o.label || o.value || '').trim();
+            const normStr = (s) => String(s || '').toLowerCase()
+                .replace(/[\u2018\u2019]/g, "'")
+                .replace(/\b(b\.?\s*tech|b\.?\s*e\.?|b\.?\s*sc?|bachelor(?:'?s)?(?:\s+degree)?|undergraduate)\b/g, 'bachelor degree')
+                .replace(/\b(m\.?\s*tech|m\.?\s*sc?|master(?:'?s)?(?:\s+degree)?|postgraduate)\b/g, 'master degree')
+                .replace(/\s+/g, ' ').trim();
+
+            let matched = choiceItems.find(o => labelOf(o).toLowerCase() === want || String(o.value || '').trim().toLowerCase() === want);
+            if (!matched) {
+                const nWant = normStr(want);
+                matched = choiceItems.find(o => normStr(labelOf(o)) === nWant);
+            }
+            if (!matched && Number.isFinite(Number(want)) && this.brain && typeof this.brain.matchNumericBracket === 'function') {
+                const bracketLbl = this.brain.matchNumericBracket(choiceItems, Number(want));
+                if (bracketLbl !== null) {
+                    matched = choiceItems.find(o => labelOf(o) === bracketLbl || String(o.value) === String(bracketLbl));
+                }
+            }
+            if (!matched && /^(yes|true|y|no|false|n)$/i.test(want)) {
+                const isYes = /^(yes|true|y)$/i.test(want);
+                matched = choiceItems.find(o => isYes ? /^(yes|true|y)$/i.test(labelOf(o)) : /^(no|false|n)$/i.test(labelOf(o)));
+            }
+            if (!matched && this.orchestrator && typeof this.orchestrator.pickBestDropdownOption === 'function') {
+                const ranked = this.orchestrator.pickBestDropdownOption(
+                    choiceItems.map(o => ({ ...o, label: labelOf(o) })),
+                    String(targetValue),
+                    groupDescriptor.questionLabel || groupDescriptor.label || ''
+                );
+                if (ranked?.element) {
+                    matched = choiceItems.find(o => labelOf(o) === labelOf(ranked.element));
+                }
+            }
+            if (!matched) {
+                return { success: false, skipped: true, reason: 'option_not_matched' };
+            }
+
+            const finalChecked = await this.forceSelectRadioOption(matched, options);
+            matched.isChecked = finalChecked;
+            matched.checked = finalChecked;
+            return {
+                success: finalChecked,
+                checked: finalChecked,
+                optionLabel: labelOf(matched),
+                optionIndex: matched.optionIndex
+            };
+        }
+
         /**
          * Execute an action specification keyed by @eN ref ID.
          * @param {string} rawRefId - e.g. 'e1' or '@e1'
@@ -158,8 +408,14 @@
             let action = actionSpec.action || 'fill_text';
             let value = actionSpec.value;
 
+            const isRadioGroupTarget = descriptor?.role === 'radiogroup' || descriptor?.type === 'radio' || descriptor?.fieldKind === 'radio_group' || descriptor?.fieldKind === 'yes_no';
+
             if (action === 'skip') {
-                return { success: true, ref: refId, skipped: true, action: 'skip', uid: descriptor?.uid };
+                if (isRadioGroupTarget) {
+                    this._markSkippedRadioGroup(descriptor, el);
+                    return { success: true, ref: refId, skipped: true, action: 'skip', status: 'skipped_no_evidence', reason: actionSpec.reason || 'no_profile_evidence', uid: descriptor?.uid };
+                }
+                return { success: true, ref: refId, skipped: true, action: 'skip', reason: actionSpec.reason || 'skipped', uid: descriptor?.uid };
             }
 
             // Escalate unlabeled custom widgets directly if Enhanced Compatibility Mode is enabled
@@ -173,10 +429,20 @@
                 }
             }
 
+            // Non-blocking skip rule: if a radio group lacks profile evidence, never guess or block execution
+            if (isRadioGroupTarget && (action === 'ask_user' || value === null || value === undefined || String(value).trim() === '')) {
+                this._markSkippedRadioGroup(descriptor, el);
+                return { success: true, ref: refId, skipped: true, action: 'skip', status: 'skipped_no_evidence', reason: 'no_profile_evidence', uid: descriptor?.uid };
+            }
+
             // Enforce pre-fill validation gate before acting on fill/select actions
             if (action !== 'ask_user') {
                 if (!this._validateValue(value, descriptor, usedValues, intent)) {
                     value = null;
+                    if (isRadioGroupTarget) {
+                        this._markSkippedRadioGroup(descriptor, el);
+                        return { success: true, ref: refId, skipped: true, action: 'skip', reason: 'no_profile_evidence', uid: descriptor?.uid };
+                    }
                     action = isRequired ? 'ask_user' : 'skip';
                 }
             }
@@ -254,7 +520,10 @@
                 this.orchestrator._beginFillPass();
             }
             try {
-                if (action === 'select_choice' || descriptor?.role === 'radiogroup' || descriptor?.role === 'checkbox' || descriptor?.role === 'switch') {
+                if (descriptor?.role === 'radiogroup' && Array.isArray(descriptor.options) && descriptor.options[0]?.clickTargetEl) {
+                    const rRes = await this.selectRadioOption(descriptor, valStr, { isRequiredField: isRequired });
+                    executedOk = Boolean(rRes.success);
+                } else if (action === 'select_choice' || descriptor?.role === 'radiogroup' || descriptor?.role === 'checkbox' || descriptor?.role === 'switch') {
                     if (this.orchestrator && typeof this.orchestrator.selectChoiceOption === 'function') {
                         executedOk = await this.orchestrator.selectChoiceOption(
                             { ...(descriptor || {}), element: el },

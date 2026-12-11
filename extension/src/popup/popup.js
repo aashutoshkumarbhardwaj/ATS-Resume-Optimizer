@@ -4532,7 +4532,27 @@ function initAgentTriggerHandlers() {
 
             updateStatus(`🚀 Launching ${mode === 'autonomous' ? 'Autonomous Agent' : 'Instant Autofill'}...`, 'info');
 
-            // Try sending message
+            const pingAlive = await new Promise((resolve) => {
+                let settled = false;
+                const t = setTimeout(() => { if (!settled) { settled = true; resolve(false); } }, 250);
+                try {
+                    chrome.tabs.sendMessage(activeTab.id, { type: 'PING' }, (res) => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(t);
+                        if (chrome.runtime.lastError) return resolve(false);
+                        resolve(Boolean(res && (res.pong || res.success)));
+                    });
+                } catch (e) {
+                    if (!settled) { settled = true; clearTimeout(t); resolve(false); }
+                }
+            });
+            if (!pingAlive) {
+                injectAndRunAgent(activeTab.id, mode, profile, updateStatus);
+                return;
+            }
+
+            // Try sending message across all frames (supporting top page & embedded ATS iframes)
             chrome.tabs.sendMessage(activeTab.id, {
                 type: mode === 'autonomous' ? 'RUN_AUTONOMOUS_AGENT' : 'PERFORM_AUTOFILL',
                 mode: mode,
@@ -4556,6 +4576,9 @@ function initAgentTriggerHandlers() {
         updateStatus('💉 Initializing agent on webpage...', 'info');
         try {
             const scriptFiles = [
+                'src/utils/cryptoSecurity.js',
+                'src/contentScript/ExtensionBridge.js',
+                'src/contentScript/contentScriptGatekeeper.js',
                 'src/contentScript/authReceiver.js',
                 'src/contentScript/QuestionExtractionEngine.js',
                 'src/contentScript/BrowserAutomationModule.js',
@@ -4578,16 +4601,10 @@ function initAgentTriggerHandlers() {
                 'src/contentScript/content-script.js'
             ];
 
-            for (const file of scriptFiles) {
-                try {
-                    await chrome.scripting.executeScript({
-                        target: { tabId },
-                        files: [file]
-                    });
-                } catch (e) {
-                    console.warn(`[Popup] Injection warning for ${file}:`, e);
-                }
-            }
+            await chrome.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                files: scriptFiles
+            });
 
             setTimeout(() => {
                 chrome.tabs.sendMessage(tabId, {

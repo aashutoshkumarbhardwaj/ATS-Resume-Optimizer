@@ -40,10 +40,21 @@ class AutonomousAgentOrchestrator {
         this.isExecutingFill = false;
         this._fillDepth = 0;
         this.sessionSkippedUids = new Set();
+        this.userSkippedUids = new Set();
+        this.skippedRadioGroups = new Set();
         this.currentWaitingField = null;
+        this.activeField = null;
+        this.lastUserFocusedEl = null;
+        this.lastUserClickedEl = null;
+        this._userAnchorAt = 0;
+        this._orderedFields = [];
+        this._currentFieldIndex = -1;
+        this._pendingResumeIndex = null;
+        this._needsAttentionHalt = false;
+        this._lastRemainingRequiredCount = 0;
         this._pauseWaiters = [];
         this._externalAskResolver = null;
-        this.state = 'IDLE'; // 'IDLE' | 'RUNNING' | 'PAUSED_MANUAL' | 'PAUSED_WAITING_FOR_USER' | 'COMPLETED' | 'STOPPED'
+        this.state = 'IDLE'; // 'IDLE' | 'RUNNING' | 'PAUSED_MANUAL' | 'PAUSED_WAITING_FOR_USER' | 'PAUSED_NEEDS_ATTENTION' | 'COMPLETED' | 'STOPPED'
         this.stats = { filled: 0, skipped: 0, failed: 0, total: 0 };
     }
 
@@ -132,50 +143,148 @@ class AutonomousAgentOrchestrator {
         this._reverseSyncDoc = null;
     }
 
+    _isExtensionOwnUi(node) {
+        if (!node) return false;
+        if (node.id === 'ats-unified-autofill-button' || node.id === 'ats-agent-ghost-overlay') return true;
+        if (typeof node.closest === 'function') {
+            if (node.closest('#ats-unified-autofill-button, #ats-agent-ghost-overlay, .ats-ask-popup')) return true;
+        }
+        return false;
+    }
+
+    _resolveAnchorControl(target) {
+        if (!target || this._isExtensionOwnUi(target)) return null;
+        if (typeof target.closest === 'function') {
+            const ctrl = target.closest('input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radiogroup"], [role="radio"], [role="checkbox"], [contenteditable="true"]');
+            if (ctrl && !this._isExtensionOwnUi(ctrl)) return ctrl;
+        }
+        const tag = String(target.tagName || '').toUpperCase();
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || target.getAttribute?.('role') === 'combobox' || target.getAttribute?.('role') === 'radio' || target.isContentEditable) {
+            return target;
+        }
+        return null;
+    }
+
+    attachUserCursorAnchorTracker(doc = typeof document !== 'undefined' ? document : null) {
+        if (!doc || typeof doc.addEventListener !== 'function' || this._cursorAnchorListenersAttached) return;
+        this._cursorAnchorListenersAttached = true;
+        this._anchorDoc = doc;
+
+        this._onAnchorFocusIn = (e) => {
+            if (this.isExecutingFill || (typeof window !== 'undefined' && window.__jobOrbitIsExecutingFill)) return;
+            const ctrl = this._resolveAnchorControl(e?.target);
+            if (ctrl) {
+                this.lastUserFocusedEl = ctrl;
+                this._userAnchorAt = Date.now();
+            }
+        };
+        this._onAnchorPointerDown = (e) => {
+            if (e && e.isTrusted === false) return;
+            if (this.isExecutingFill || (typeof window !== 'undefined' && window.__jobOrbitIsExecutingFill)) return;
+            const ctrl = this._resolveAnchorControl(e?.target);
+            if (ctrl) {
+                this.lastUserClickedEl = ctrl;
+                this._userAnchorAt = Date.now();
+            }
+        };
+
+        doc.addEventListener('focusin', this._onAnchorFocusIn, true);
+        doc.addEventListener('pointerdown', this._onAnchorPointerDown, true);
+    }
+
+    detachUserCursorAnchorTracker() {
+        if (!this._cursorAnchorListenersAttached || !this._anchorDoc || typeof this._anchorDoc.removeEventListener !== 'function') return;
+        try {
+            if (this._onAnchorFocusIn) this._anchorDoc.removeEventListener('focusin', this._onAnchorFocusIn, true);
+            if (this._onAnchorPointerDown) this._anchorDoc.removeEventListener('pointerdown', this._onAnchorPointerDown, true);
+        } catch (e) {}
+        this._cursorAnchorListenersAttached = false;
+        this._onAnchorFocusIn = null;
+        this._onAnchorPointerDown = null;
+        this._anchorDoc = null;
+    }
+
+    _toCanonicalStatus(state = this.state) {
+        if (state === 'RUNNING') return 'RUNNING';
+        if (state === 'PAUSED_MANUAL' || state === 'PAUSED_WAITING_FOR_USER' || state === 'PAUSED_NEEDS_ATTENTION') return 'PAUSED';
+        if (state === 'COMPLETED') return 'COMPLETED';
+        if (state === 'STOPPED') return 'STOPPED';
+        return 'IDLE';
+    }
+
     /**
-     * Formal Finite State Machine (FSM) state transition
+     * Formal Finite State Machine (FSM) state transition (synced across toolbar, sidepanel & chrome.storage.session)
      */
     setState(newState, statusText = null, icon = '🤖') {
         this.state = newState;
-        this.isPaused = (newState === 'PAUSED_MANUAL' || newState === 'PAUSED_WAITING_FOR_USER');
+        this.isPaused = (newState === 'PAUSED_MANUAL' || newState === 'PAUSED_WAITING_FOR_USER' || newState === 'PAUSED_NEEDS_ATTENTION');
+        const canonicalStatus = this._toCanonicalStatus(newState);
         console.log(`[AgentOrchestrator] 🔄 State -> ${newState}${statusText ? ` (${statusText})` : ''}`);
         if (statusText && this.cursor && typeof this.cursor.setStatus === 'function') {
-            const cursorState = (newState === 'PAUSED_WAITING_FOR_USER' || newState === 'AWAITING_INPUT')
+            const cursorState = (newState === 'PAUSED_WAITING_FOR_USER' || newState === 'AWAITING_INPUT' || newState === 'PAUSED_NEEDS_ATTENTION')
                 ? 'asking'
                 : ((newState === 'COMPLETED' || newState === 'STOPPED' || newState === 'IDLE') ? 'idle' : 'moving');
             this.cursor.setStatus(statusText, icon, cursorState);
         }
+
+        const statePayload = {
+            status: canonicalStatus,
+            state: this.state,
+            isRunning: this.isRunning,
+            isPaused: this.isPaused,
+            activeUid: this.activeField?.uid || this.currentWaitingField?.uid || null,
+            activeLabel: this.activeField?.label || this.currentWaitingField?.label || '',
+            filledCount: this.stats?.filled || 0,
+            remainingRequiredCount: this._lastRemainingRequiredCount || 0,
+            waitingField: this.currentWaitingField ? { label: this.currentWaitingField.label || '', uid: this.currentWaitingField.uid || '' } : null,
+            stats: { ...this.stats }
+        };
+
         try {
             if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-                window.dispatchEvent(new CustomEvent('joborbit-agent-state', {
-                    detail: {
-                        state: this.state,
-                        isRunning: this.isRunning,
-                        isPaused: this.isPaused,
-                        waitingField: this.currentWaitingField ? { label: this.currentWaitingField.label || '', uid: this.currentWaitingField.uid || '' } : null,
-                        stats: { ...this.stats }
-                    }
-                }));
+                window.dispatchEvent(new CustomEvent('joborbit-agent-state', { detail: statePayload }));
             }
         } catch (e) {}
+
+        try {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.session?.set) {
+                chrome.storage.session.set({ jobOrbitAgentState: statePayload }).catch?.(() => {});
+            }
+        } catch (e) {}
+
+        try {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime?.sendMessage) {
+                chrome.runtime.sendMessage({ type: 'AGENT_STATE_CHANGE', ...statePayload }).catch?.(() => {});
+            }
+        } catch (e) {}
+
         this.emitProgress(
-            newState === 'PAUSED_MANUAL' || newState === 'PAUSED_WAITING_FOR_USER' ? 'pause' : (newState === 'STOPPED' ? 'stopped' : 'plan'),
+            this.isPaused ? 'pause' : (newState === 'STOPPED' ? 'stopped' : (newState === 'COMPLETED' ? 'verify' : 'plan')),
             statusText || `Agent state: ${newState}`,
             {
+                status: canonicalStatus,
                 state: this.state,
                 isPaused: this.isPaused,
                 isRunning: this.isRunning,
-                done: newState === 'STOPPED' || newState === 'COMPLETED'
+                remainingRequiredCount: this._lastRemainingRequiredCount || 0,
+                done: newState === 'STOPPED' || newState === 'COMPLETED' || newState === 'PAUSED_NEEDS_ATTENTION'
             }
         );
     }
 
-    async waitIfPaused() {
-        while (this.isRunning && this.state === 'PAUSED_MANUAL') {
+    /**
+     * Interruptible Pause Gate — halted immediately whenever user clicks Pause
+     */
+    async checkPauseGate() {
+        while (this.isRunning && (this.state === 'PAUSED_MANUAL' || (this.isPaused && this.state !== 'PAUSED_WAITING_FOR_USER'))) {
             await new Promise((resolve) => {
                 this._pauseWaiters.push(resolve);
             });
         }
+    }
+
+    async waitIfPaused() {
+        return this.checkPauseGate();
     }
 
     pause() {
@@ -187,18 +296,93 @@ class AutonomousAgentOrchestrator {
         return false;
     }
 
-    resume(userValue = undefined) {
+    _findFieldIndexInOrdered(targetEl) {
+        if (!targetEl || !Array.isArray(this._orderedFields) || this._orderedFields.length === 0) return -1;
+        const tUid = targetEl.getAttribute?.('data-agent-uid') || targetEl.getAttribute?.('data-agent-id') || targetEl.dataset?.agentUid || '';
+        return this._orderedFields.findIndex((f) => {
+            if (!f) return false;
+            if (f.element === targetEl) return true;
+            if (tUid && (f.uid === tUid || f.agentId === tUid)) return true;
+            if (f.element && typeof f.element.contains === 'function' && f.element.contains(targetEl)) return true;
+            return false;
+        });
+    }
+
+    /**
+     * Cursor-Anchored Smart Skip & Resume:
+     * - Case A: User focused/clicked a specific field (anchorEl) -> mark unfilled fields above anchorEl as
+     *           sessionSkippedUids and resume sequentially starting at anchorEl (or anchorEl + 1 if filled).
+     * - Case B: User clicked Continue/Skip without moving cursor -> skip current field and advance to currentIndex + 1.
+     */
+    resumeFromCursorOrNext({ skipCurrentIfNoAnchor = false, userValue = undefined } = {}) {
+        const docActive = (typeof document !== 'undefined' && document.activeElement) ? this._resolveAnchorControl(document.activeElement) : null;
+        const anchorEl = this.lastUserFocusedEl || this.lastUserClickedEl || docActive || null;
+        const anchorIndex = this._findFieldIndexInOrdered(anchorEl);
+
+        if (anchorIndex >= 0 && anchorIndex !== this._currentFieldIndex) {
+            // Case A: Cursor placed on a specific field -> skip all unfilled fields above it so agent never jumps back up
+            for (let idx = 0; idx < anchorIndex; idx++) {
+                const f = this._orderedFields[idx];
+                const el = f?.element;
+                const uid = f?.uid || f?.agentId || el?.getAttribute?.('data-agent-uid') || '';
+                if (!el || !this.isFieldAlreadyFilled(f, el)) {
+                    if (uid) {
+                        this.sessionSkippedUids.add(uid);
+                        this.userSkippedUids.add(uid);
+                    }
+                }
+            }
+            const anchorField = this._orderedFields[anchorIndex];
+            const anchorAlreadyFilled = Boolean(anchorField && anchorEl && this.isFieldAlreadyFilled(anchorField, anchorEl));
+            this._pendingResumeIndex = anchorAlreadyFilled ? anchorIndex + 1 : anchorIndex;
+            this.lastUserFocusedEl = null;
+            this.lastUserClickedEl = null;
+        } else if (skipCurrentIfNoAnchor) {
+            // Case B: No new cursor anchor -> skip current field cleanly and continue to next field below
+            const curUid = this.currentWaitingField?.uid ||
+                this.currentWaitingField?.agentId ||
+                this._orderedFields[this._currentFieldIndex]?.uid ||
+                this._orderedFields[this._currentFieldIndex]?.agentId ||
+                '';
+            if (curUid) {
+                this.sessionSkippedUids.add(curUid);
+                this.userSkippedUids.add(curUid);
+            }
+            if (this._currentFieldIndex >= 0) {
+                this._pendingResumeIndex = this._currentFieldIndex + 1;
+            }
+        }
+
         if (this.state === 'PAUSED_WAITING_FOR_USER') {
-            const hasExplicit = userValue !== undefined;
+            const hasExplicit = userValue !== undefined && !skipCurrentIfNoAnchor;
             const trimmed = hasExplicit && userValue !== null ? String(userValue).trim() : null;
-            if (this.cursor?.activeAskController && typeof this.cursor.activeAskController.submitOrSkip === 'function') {
-                this.cursor.activeAskController.submitOrSkip(hasExplicit ? trimmed : undefined);
-            } else if (typeof this._externalAskResolver === 'function') {
-                this._externalAskResolver(trimmed || null);
+            if (skipCurrentIfNoAnchor) {
+                if (this.cursor?.activeAskController && typeof this.cursor.activeAskController.skip === 'function') {
+                    this.cursor.activeAskController.skip();
+                } else if (typeof this._externalAskResolver === 'function') {
+                    this._externalAskResolver(null);
+                }
+            } else {
+                if (this.cursor?.activeAskController && typeof this.cursor.activeAskController.submitOrSkip === 'function') {
+                    this.cursor.activeAskController.submitOrSkip(hasExplicit ? trimmed : undefined);
+                } else if (typeof this._externalAskResolver === 'function') {
+                    this._externalAskResolver(trimmed || null);
+                }
+            }
+            if (this.isRunning) {
+                this.setState('RUNNING', skipCurrentIfNoAnchor ? 'Skipped field, continuing...' : 'Continuing execution...', '▶');
             }
             return true;
         }
-        if (this.state === 'PAUSED_MANUAL') {
+
+        if (this.state === 'PAUSED_MANUAL' || this.state === 'PAUSED_NEEDS_ATTENTION') {
+            const wasNeedsAttentionEnded = this.state === 'PAUSED_NEEDS_ATTENTION' && !this.isRunning;
+            this.isPaused = false;
+            if (wasNeedsAttentionEnded && this._lastStartOptions) {
+                const resumeIdx = this._pendingResumeIndex;
+                this.start({ ...this._lastStartOptions, _resumedFromNeedsAttention: true, _resumeIndex: resumeIdx }).catch(() => {});
+                return true;
+            }
             this.setState('RUNNING', 'Agent resumed', '▶');
             const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
             waiters.forEach(fn => { try { fn(); } catch (e) {} });
@@ -207,24 +391,12 @@ class AutonomousAgentOrchestrator {
         return false;
     }
 
+    resume(userValue = undefined) {
+        return this.resumeFromCursorOrNext({ skipCurrentIfNoAnchor: false, userValue });
+    }
+
     continueOrSkip() {
-        if (this.state === 'PAUSED_WAITING_FOR_USER') {
-            const wUid = this.currentWaitingField?.uid || this.currentWaitingField?.agentId;
-            if (wUid) this.sessionSkippedUids.add(wUid);
-            if (this.cursor?.activeAskController && typeof this.cursor.activeAskController.skip === 'function') {
-                this.cursor.activeAskController.skip();
-            } else if (typeof this._externalAskResolver === 'function') {
-                this._externalAskResolver(null);
-            }
-            if (this.isRunning) {
-                this.setState('RUNNING', 'Skipped field, continuing...', '⏭');
-            }
-            return true;
-        }
-        if (this.state === 'PAUSED_MANUAL') {
-            return this.resume();
-        }
-        return false;
+        return this.resumeFromCursorOrNext({ skipCurrentIfNoAnchor: true });
     }
 
     /**
@@ -457,6 +629,148 @@ class AutonomousAgentOrchestrator {
     }
 
     /**
+     * Check whether an adjacent Country / dial-code dropdown on the same form already handles the dial prefix
+     */
+    hasAdjacentCountryCodeSelector(element, orderedFields = this._orderedFields) {
+        if (!element) return { hasSelector: false, dialCode: '' };
+        const dialRe = /\+(\d{1,3})\b/;
+
+        const checkNodeForCountryOrCode = (node) => {
+            if (!node || node === element) return null;
+            if (node.tagName === 'SELECT') {
+                const opt = node.options?.[node.selectedIndex];
+                const txt = String(opt?.text || opt?.textContent || node.value || '').trim();
+                const dm = txt.match(dialRe);
+                if (dm) return { hasSelector: true, dialCode: dm[1] };
+                const lbl = `${node.name || ''} ${node.id || ''} ${node.getAttribute?.('aria-label') || ''}`;
+                if (/\bcountry\b/i.test(lbl) && txt && !/^(?:select|choose|--)$/i.test(txt)) {
+                    return { hasSelector: true, dialCode: '' };
+                }
+            }
+            const curVal = String(node.value || node.textContent || node.innerText || '').trim();
+            const dm = curVal.match(dialRe);
+            if (dm) return { hasSelector: true, dialCode: dm[1] };
+            const nodeLbl = String(node.getAttribute?.('aria-label') || node.name || node.id || node.className || '');
+            if (/\b(country|country-select|selected-flag|dial-code)\b/i.test(nodeLbl) && curVal && !/^(?:select|choose|--)$/i.test(curVal)) {
+                return { hasSelector: true, dialCode: '' };
+            }
+            return null;
+        };
+
+        // 1. Check orderedFields on the page for a filled Country / Country Code control before or adjacent to phone
+        if (Array.isArray(orderedFields)) {
+            for (const f of orderedFields) {
+                if (!f || !f.element || f.element === element) continue;
+                const fl = `${f.label || ''} ${f.name || ''} ${f.id || ''} ${f.intent || ''}`.toLowerCase();
+                if ((f.intent === 'country' || f.intent === 'country_code' || /\b(country(?:\s*code)?|dial\s*code|isd)\b/i.test(fl)) &&
+                    this.isFieldAlreadyFilled(f, f.element)) {
+                    const hit = checkNodeForCountryOrCode(f.element);
+                    if (hit) return hit;
+                    const singleVal = f.element.closest?.('.select__control, .select2-container, [data-combobox]')?.querySelector?.('.select__single-value, .select2-selection__rendered, [aria-selected="true"]');
+                    const singleHit = checkNodeForCountryOrCode(singleVal);
+                    if (singleHit) return singleHit;
+                    return { hasSelector: true, dialCode: String(this.brain?.profile?.country_code || '').replace(/\D/g, '') };
+                }
+            }
+        }
+
+        // 2. Check enclosing composite phone / form-group container (Greenhouse, SmartRecruiters, intl-tel-input)
+        const container = element.closest?.('.c-phone-input, .phone-input, .phone-wrapper, .intl-tel-input, .iti, [class*="phone" i], .form-group, .field, form') || element.parentElement;
+        if (container && typeof container.querySelectorAll === 'function') {
+            const candidates = Array.from(container.querySelectorAll(
+                'select, [role="combobox"], .select__single-value, .c-phone-input__country-select, .iti__selected-flag, [class*="country" i], [class*="dial" i]'
+            ) || []);
+            for (const c of candidates) {
+                const hit = checkNodeForCountryOrCode(c);
+                if (hit) return hit;
+            }
+        }
+
+        return { hasSelector: false, dialCode: '' };
+    }
+
+    /**
+     * Format phone number as local national digits when a separate country code selector is already filled,
+     * otherwise preserve the full international format for combined single phone inputs.
+     */
+    formatPhoneForField(rawPhone, element, field = {}, orderedFields = this._orderedFields) {
+        const str = String(rawPhone ?? '').trim();
+        if (!str) return str;
+        const placeholder = String(field.placeholder || element?.placeholder || '');
+        const cleanLabel = String(field.label || '');
+        const force10Digits = element?.maxLength === 10 || /10\s*digit/i.test(placeholder) || /10\s*digit/i.test(cleanLabel);
+
+        const adj = this.hasAdjacentCountryCodeSelector(element, orderedFields);
+        if (!adj.hasSelector && !force10Digits) {
+            return str;
+        }
+
+        const profileCodeDigits = String(this.brain?.profile?.country_code || '').replace(/\D/g, '');
+        const activeCode = adj.dialCode || profileCodeDigits;
+        const digits = str.replace(/\D/g, '');
+
+        if (activeCode && digits.length > 10 && digits.startsWith(activeCode)) {
+            return digits.slice(activeCode.length);
+        }
+        if (/^\s*\+\d{1,3}[\s-]+/.test(str)) {
+            return str.replace(/^\s*\+\d{1,3}[\s-]+/, '').replace(/\D/g, '');
+        }
+        if (digits.length > 10 && digits.startsWith('91')) {
+            return digits.slice(-10);
+        }
+        if (digits.length === 11 && digits.startsWith('1')) {
+            return digits.slice(1);
+        }
+        return str;
+    }
+
+    /**
+     * Re-resolve a disconnected / React-re-rendered sibling DOM element (e.g., Phone * after Country * selection)
+     */
+    _requeryLiveFieldElement(field, processedElements = new Set()) {
+        if (!field || typeof document === 'undefined') return field?.element || null;
+        const el = field.element;
+        if (el && el.isConnected !== false) return el;
+
+        const lookupId = field.uid || field.agentId;
+        if (lookupId) {
+            const esc = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                ? CSS.escape(lookupId)
+                : String(lookupId).replace(/"/g, '\\"');
+            const byUid = document.querySelector?.(`[data-agent-uid="${esc}"]`) || document.querySelector?.(`[data-agent-id="${esc}"]`);
+            if (byUid && byUid.isConnected !== false) {
+                field.element = byUid;
+                return byUid;
+            }
+        }
+        if (field.id && typeof document.getElementById === 'function') {
+            const byId = document.getElementById(field.id);
+            if (byId && byId.isConnected !== false && !processedElements.has(byId)) {
+                field.element = byId;
+                return byId;
+            }
+        }
+        if (field.name && typeof document.querySelectorAll === 'function') {
+            const escN = String(field.name).replace(/"/g, '\\"');
+            const candidates = Array.from(document.querySelectorAll(`[name="${escN}"]`) || []);
+            const liveByName = candidates.find(c => c && c.isConnected !== false && !processedElements.has(c));
+            if (liveByName) {
+                field.element = liveByName;
+                return liveByName;
+            }
+        }
+        if ((field.type === 'tel' || field.intent === 'phone' || /\b(phone|mobile)\b/i.test(field.label || '')) && typeof document.querySelectorAll === 'function') {
+            const tels = Array.from(document.querySelectorAll('input[type="tel"], input[autocomplete*="tel"]') || []);
+            const liveTel = tels.find(c => c && c.isConnected !== false && !processedElements.has(c) && this.isElementVisible(c));
+            if (liveTel) {
+                field.element = liveTel;
+                return liveTel;
+            }
+        }
+        return el || null;
+    }
+
+    /**
      * Direct, fast DOM injection for Instant mode (dispatches native input & change events)
      */
     async applyInstantValue(element, field, value) {
@@ -467,8 +781,12 @@ class AutonomousAgentOrchestrator {
             if (liveEl) element = liveEl;
         }
         if (!element || value === null || value === undefined) return false;
-        const valStr = String(value).trim();
+        let valStr = String(value).trim();
         if (!valStr) return false;
+        const fieldLabelLower = String(field?.label || '').toLowerCase();
+        if (element.type === 'tel' || field?.type === 'tel' || field?.intent === 'phone' || (/\b(phone|mobile)\b/i.test(fieldLabelLower) && !/\bcountry\b/i.test(fieldLabelLower))) {
+            valStr = this.formatPhoneForField(valStr, element, field, this._orderedFields);
+        }
 
         // Pre-fill universal format gate
         const gateIntent = field?.intent || field?.semanticIntent?.intent || field?.label || '';
@@ -684,6 +1002,22 @@ class AutonomousAgentOrchestrator {
                     : null;
 
                 let answeredViaPrompt = false;
+                const isRadioGroupField = Boolean(
+                    field.type === 'radio' ||
+                    field.role === 'radiogroup' ||
+                    field.fieldKind === 'radio_group' ||
+                    field.fieldKind === 'yes_no'
+                );
+                if (answer === null && isRadioGroupField && !isTargetedSingleField) {
+                    const skipUid = field.uid || field.agentId || cleanLabel;
+                    if (!this.skippedRadioGroups) this.skippedRadioGroups = new Set();
+                    if (skipUid) this.skippedRadioGroups.add(skipUid);
+                    if (element && element.style) {
+                        try { element.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) {}
+                    }
+                    this.stats.skipped++;
+                    continue;
+                }
                 if (answer === null && (isTargetedSingleField || isRequiredField) && this.cursor && typeof this.cursor.askUser === 'function') {
                     const wasMounted = Boolean(this.cursor.isMounted);
                     const opts = Array.isArray(field.options) && field.options.length > 0
@@ -800,9 +1134,21 @@ class AutonomousAgentOrchestrator {
 
         this.isRunning = true;
         this.isPaused = false;
-        this.sessionSkippedUids = new Set();
+        this._lastStartOptions = { ...options };
+        if (!options._resumedFromNeedsAttention) {
+            this.sessionSkippedUids = new Set();
+            this.userSkippedUids = new Set();
+            this.skippedRadioGroups = new Set();
+        }
         this.currentWaitingField = null;
+        this.activeField = null;
+        this._orderedFields = [];
+        this._currentFieldIndex = -1;
+        this._pendingResumeIndex = (typeof options._resumeIndex === 'number') ? options._resumeIndex : null;
+        this._needsAttentionHalt = false;
+        this._lastRemainingRequiredCount = 0;
         this._pauseWaiters = [];
+        this.attachUserCursorAnchorTracker();
         this.setState('RUNNING', options.resumeSession ? 'Resuming agent...' : 'Initializing Agent...', '🤖');
         this.filledFieldsRecord = [];
         this.stats = (options.session && options.session.stats) ? Object.assign({ filled: 0, skipped: 0, failed: 0, total: 0 }, options.session.stats) : { filled: 0, skipped: 0, failed: 0, total: 0 };
@@ -979,6 +1325,22 @@ class AutonomousAgentOrchestrator {
 
                 // Step 4: Execute Autonomous Fill Loop for Current Page in strict visual sequence
                 pageFields = this.sortFieldsSequentially(pageFields);
+                // Stamp stable data-agent-uid upfront on every field so sibling inputs can be re-queried after React re-renders
+                pageFields.forEach((pf, pfIdx) => {
+                    const elNode = pf?.element;
+                    if (!elNode) return;
+                    const preUid = pf.uid || (typeof elNode.getAttribute === 'function' && (elNode.getAttribute('data-agent-uid') || elNode.getAttribute('data-agent-id'))) ||
+                        `agent-uid-p${currentPage}-f${pfIdx}-${Math.random().toString(36).slice(2, 7)}`;
+                    pf.uid = preUid;
+                    pf.agentId = preUid;
+                    if (typeof elNode.setAttribute === 'function') {
+                        try {
+                            elNode.setAttribute('data-agent-uid', preUid);
+                            if (!elNode.getAttribute('data-agent-id')) elNode.setAttribute('data-agent-id', preUid);
+                        } catch (e) { }
+                    }
+                });
+                this._orderedFields = pageFields;
                 const processedElements = new Set();
                 const completedUids = new Set();
                 const usedValues = new Set();
@@ -1006,11 +1368,18 @@ class AutonomousAgentOrchestrator {
                 }
 
                 for (let i = 0; i < pageFields.length; i++) {
-                    await this.waitIfPaused();
+                    await this.checkPauseGate();
                     if (!this.isRunning) break;
+                    if (this._pendingResumeIndex !== null && this._pendingResumeIndex !== undefined) {
+                        i = Math.max(0, this._pendingResumeIndex);
+                        this._pendingResumeIndex = null;
+                        if (i >= pageFields.length) break;
+                    }
+                    this._currentFieldIndex = i;
 
                     const field = pageFields[i];
-                    let element = field.element || (field.id && typeof document !== 'undefined' ? document.getElementById(field.id) : null);
+                    this.activeField = field;
+                    let element = this._requeryLiveFieldElement(field, processedElements) || field.element || (field.id && typeof document !== 'undefined' ? document.getElementById(field.id) : null);
                     const existingFieldUid = field.uid || (element && typeof element.getAttribute === 'function' && (element.getAttribute('data-agent-uid') || element.getAttribute('data-agent-id'))) || '';
                     if (existingFieldUid && this.sessionSkippedUids.has(existingFieldUid)) {
                         this.stats.skipped++;
@@ -1192,6 +1561,39 @@ class AutonomousAgentOrchestrator {
 
                     let usedAskUser = false;
                     if (answer === null || answer === undefined || answer === '') {
+                        const isRadioGroupField = Boolean(
+                            field.type === 'radio' ||
+                            field.role === 'radiogroup' ||
+                            field.fieldKind === 'radio_group' ||
+                            field.fieldKind === 'yes_no' ||
+                            element?.getAttribute?.('role') === 'radiogroup' ||
+                            element?.getAttribute?.('role') === 'radio' ||
+                            element?.type === 'radio'
+                        );
+                        if (isRadioGroupField) {
+                            const skipUid = field.uid || field.agentId || cleanLabel || element?.name;
+                            if (!this.skippedRadioGroups) this.skippedRadioGroups = new Set();
+                            if (skipUid) {
+                                this.skippedRadioGroups.add(skipUid);
+                                this.sessionSkippedUids.add(skipUid);
+                            }
+                            if (element && element.style) {
+                                try { element.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) {}
+                            }
+                            this.filledFieldsRecord.push({
+                                id: field.id || field.name || field.label,
+                                uid: skipUid,
+                                label: field.label || cleanLabel,
+                                intent: field.intent || field.semanticIntent?.intent,
+                                type: field.type || 'radio',
+                                value: null,
+                                status: 'skipped_no_evidence',
+                                reason: 'no_profile_evidence'
+                            });
+                            this.stats.skipped++;
+                            console.log(`[AgentOrchestrator] ⏭️ Radio group "${field.label || cleanLabel}" missing profile evidence — skipping without blocking.`);
+                            continue;
+                        }
                         // Prompt user ONLY for required fields (optional unrecognized/missing fields are skipped cleanly)
                         if (isRequiredField) {
                             console.log(`[AgentOrchestrator] ⚠️ Required field "${field.label || cleanLabel}" missing evidence. Prompting user once...`);
@@ -1240,6 +1642,11 @@ class AutonomousAgentOrchestrator {
                             const displayPrompt = promptLabel ? `${promptLabel} (*)` : `Application Question (*):`;
                             const userChoice = await this.promptUserForField(displayPrompt, optionsList, { ...field, element });
                             usedAskUser = true;
+                            if (this._pendingResumeIndex !== null && this._pendingResumeIndex !== undefined) {
+                                i = Math.max(0, this._pendingResumeIndex) - 1;
+                                this._pendingResumeIndex = null;
+                                continue;
+                            }
 
                             // Re-query the live DOM element after askUser() via data-agent-uid / data-agent-id
                             if (typeof document !== 'undefined' && (field.uid || field.agentId)) {
@@ -1281,6 +1688,13 @@ class AutonomousAgentOrchestrator {
                     }
 
                     // 5. Execute Visual Action & Native Typing / Dropdown Selection (ACT phase)
+                    await this.checkPauseGate();
+                    if (!this.isRunning) break;
+                    if (this._pendingResumeIndex !== null && this._pendingResumeIndex !== undefined) {
+                        i = Math.max(0, this._pendingResumeIndex) - 1;
+                        this._pendingResumeIndex = null;
+                        continue;
+                    }
                     this.emitProgress('act', `Filling: "${(field.label || 'Field').slice(0, 40)}"`);
                     this._beginFillPass();
                     let success = false;
@@ -1319,6 +1733,13 @@ class AutonomousAgentOrchestrator {
                         this.stats.failed++;
                     }
 
+                    // Re-sync any disconnected upcoming sibling elements after dropdown/combobox re-render (e.g., Phone * after Country *)
+                    for (let k = i + 1; k < pageFields.length; k++) {
+                        if (pageFields[k]?.element && pageFields[k].element.isConnected === false) {
+                            this._requeryLiveFieldElement(pageFields[k], processedElements);
+                        }
+                    }
+
                     // 6. Dynamically check if new conditional fields were unlocked on the form
                     const knownElements = new Set([
                         ...processedElements,
@@ -1327,11 +1748,14 @@ class AutonomousAgentOrchestrator {
                     const newlyRevealed = this.detectNewlyRevealedFields(knownElements);
                     if (newlyRevealed.length > 0) {
                         console.log(`[AgentOrchestrator] 💡 Found ${newlyRevealed.length} newly revealed conditional fields. Merging into sequence.`);
+                        this.stats.total += newlyRevealed.length;
                         const remaining = pageFields.slice(i + 1);
                         const mergedRemaining = this.sortFieldsSequentially([...remaining, ...newlyRevealed]);
                         pageFields = [...pageFields.slice(0, i + 1), ...mergedRemaining];
+                        this._orderedFields = pageFields;
                     }
 
+                    await this.checkPauseGate();
                     await this.cursor.sleep(60);
                 }
 
@@ -1340,16 +1764,19 @@ class AutonomousAgentOrchestrator {
                     !Object.prototype.hasOwnProperty.call(this.brain, 'resolveAnswer') && pageFilledCount > 0) {
                     this.actionExecutor.setDependencies({ orchestrator: this, snapshotEngine: this.snapshotEngine, brain: this.brain, cursor: this.cursor });
                     for (let resnapCycle = 0; resnapCycle < 3 && this.isRunning; resnapCycle++) {
+                        await this.checkPauseGate();
                         await this.cursor.sleep(80);
                         const followSnap = this.snapshotEngine.captureSnapshot(document, { excludeUids: completedUids });
-                        const unseenNodes = (followSnap?.nodes || []).filter(n => n.role !== 'button' && !n.state?.value && !n.state?.checked);
+                        const unseenNodes = (followSnap?.nodes || []).filter(n => n.role !== 'button' && !n.state?.value && !n.state?.checked && (!n.uid || !this.sessionSkippedUids.has(n.uid)));
                         if (unseenNodes.length === 0) break;
 
                         const followBatch = await this.brain.resolveSnapshotBatch({ ...followSnap, nodes: unseenNodes }, { ...pageContext, usedValues, virtualCursor: this.cursor });
                         let cycleActed = 0;
                         for (const act of (followBatch?.actions || [])) {
+                            await this.checkPauseGate();
                             if (!this.isRunning) break;
                             if (act.uid) completedUids.add(act.uid);
+                            this.stats.total++;
                             const execRes = await this.actionExecutor.executeActionByRef(act.ref, { ...act, recordSession: true }, { usedValues, pageContext });
                             if (execRes?.success && !execRes?.skipped) {
                                 this.stats.filled++;
@@ -1369,16 +1796,38 @@ class AutonomousAgentOrchestrator {
                     currentPage++;
                     await this.waitForPageTransition();
                 } else {
-                    // No Next button found: reached final submit or end of multi-page form
-                    await this.handlePreSubmissionReview(pageContext);
+                    // Check for unfilled required fields BEFORE calling final review or reporting Completed
+                    const unfilledRequired = this.countRemainingUnfilledRequired(pageFields);
+                    if (unfilledRequired.length === 0) {
+                        await this.handlePreSubmissionReview(pageContext);
+                    }
                     break;
                 }
             }
 
+            // Completion Gate: NEVER report "Completed" when required fields remain empty (unless explicitly skipped by user)
+            const remainingRequired = this.countRemainingUnfilledRequired(this._orderedFields);
+            this._lastRemainingRequiredCount = remainingRequired.length;
+            if (remainingRequired.length > 0 && this.state !== 'STOPPED') {
+                this._needsAttentionHalt = true;
+                const firstMissing = remainingRequired[0];
+                const attentionMsg = `Paused — ${remainingRequired.length} required field${remainingRequired.length === 1 ? '' : 's'} need attention`;
+                this.scrollIfNeeded(firstMissing.element);
+                try { this.cursor.highlightElement?.(firstMissing.element); } catch (e) {}
+                this.isRunning = false;
+                this.setState('PAUSED_NEEDS_ATTENTION', attentionMsg, '⚠️');
+                return {
+                    status: 'PAUSED_NEEDS_ATTENTION',
+                    unfilledRequiredCount: remainingRequired.length,
+                    firstUnresolvedField: firstMissing,
+                    stats: this.stats
+                };
+            }
+
             if (this.stats.filled > 0) {
-                this.cursor.setStatus(`Completed! Filled ${this.stats.filled} fields across ${currentPage} page(s) 🎉`, '✅', 'idle');
+                this.setState('COMPLETED', `Completed! Filled ${this.stats.filled} fields across ${currentPage} page(s) 🎉`, '✅');
             } else {
-                this.cursor.setStatus(`Completed scan: ${this.stats.total} fields inspected`, 'ℹ️', 'idle');
+                this.setState('COMPLETED', `Completed scan: ${this.stats.total} fields inspected`, 'ℹ️');
             }
             await this.cursor.sleep(600);
 
@@ -1389,8 +1838,45 @@ class AutonomousAgentOrchestrator {
             await this.cursor.sleep(3000);
             return { status: 'ERROR', error: error.message, stats: this.stats };
         } finally {
-            this.stop();
+            if (this._needsAttentionHalt) {
+                this.detachReverseSyncListener();
+                this.detachUserCursorAnchorTracker();
+                if (this.beforeUnloadHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+                    window.removeEventListener('beforeunload', this.beforeUnloadHandler);
+                    this.beforeUnloadHandler = null;
+                }
+                this._needsAttentionHalt = false;
+            } else {
+                this.stop();
+            }
         }
+    }
+
+    /**
+     * Inspect visible enabled required fields and return any remaining empty ones
+     * that were NOT explicitly skipped by the user (userSkippedUids).
+     */
+    countRemainingUnfilledRequired(fields = this._orderedFields) {
+        if (!Array.isArray(fields) || fields.length === 0) return [];
+        const unfilled = [];
+        for (const f of fields) {
+            const el = f?.element || (f?.id && typeof document !== 'undefined' ? document.getElementById(f.id) : null);
+            if (!el || el.disabled || !this.isElementVisible(el)) continue;
+            const uid = f.uid || f.agentId || el.getAttribute?.('data-agent-uid') || el.getAttribute?.('data-agent-id') || '';
+            if (uid && this.userSkippedUids?.has(uid)) continue;
+
+            const isReq = Boolean(
+                f.required ||
+                (this.engine && typeof this.engine.isRequired === 'function' && this.engine.isRequired(el)) ||
+                (f.label && (String(f.label).includes('*') || /\brequired\b/i.test(f.label))) ||
+                (typeof el.hasAttribute === 'function' && (el.hasAttribute('required') || el.getAttribute('aria-required') === 'true'))
+            );
+            if (!isReq) continue;
+            if (!this.isFieldAlreadyFilled(f, el)) {
+                unfilled.push({ ...f, element: el, uid });
+            }
+        }
+        return unfilled;
     }
 
     /**
@@ -1507,6 +1993,8 @@ class AutonomousAgentOrchestrator {
      * Execute interaction (click, type, select, file upload)
      */
     async executeAction(field, answer, isRequiredField = false) {
+        await this.checkPauseGate();
+        if (!this.isRunning && this.state === 'STOPPED') return false;
         const lookupId = field.uid || field.agentId;
         if (lookupId && typeof document !== 'undefined') {
             const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
@@ -1561,14 +2049,9 @@ class AutonomousAgentOrchestrator {
             if (/city|town|residing/i.test(fieldLabel)) {
                 // Strip degree/technology prefix noise if ever present
                 typeVal = typeVal.replace(/^(?:technology|engineering|bachelor|master|science|arts|university|college|school|institute)[\s\-_]*/i, '').trim();
-            } else if (isPhoneField) {
-                // Strip leading international prefix if country selector handles it
-                const digits = typeVal.replace(/\D/g, '');
-                if (digits.length > 10 && digits.startsWith('91')) {
-                    typeVal = digits.slice(-10);
-                } else if (digits.length > 10 && digits.startsWith('1')) {
-                    typeVal = digits.slice(-10);
-                }
+            } else if (isPhoneField && !isCountryCodeField) {
+                // Strip international dial prefix ONLY when a separate country code selector is active on the form
+                typeVal = this.formatPhoneForField(typeVal, element, field, this._orderedFields);
             }
 
             this.cursor.setStatus(`Typing: ${field.label}...`, '✍️', 'typing');
@@ -1788,9 +2271,10 @@ class AutonomousAgentOrchestrator {
                 element.getAttribute('aria-autocomplete') ||
                 element.getAttribute('aria-haspopup') === 'listbox'
             )) ||
-            /city|location|country|state|province|school|university|hear\s*about/i.test(fieldLabel);
+            Boolean(element.closest?.('.select__control, .select2-container, [data-combobox]')) ||
+            /city|location|country|state|province|school|university|degree|discipline|month|year|privacy|sponsorship|hear\s*about/i.test(fieldLabel);
 
-        const maxWaitMs = isLikelyDropdownField ? 700 : 80;
+        const maxWaitMs = isLikelyDropdownField ? 2000 : 80;
         const pollInterval = 80;
         const startTime = Date.now();
 
@@ -2015,14 +2499,31 @@ class AutonomousAgentOrchestrator {
             actualStr = (element.value || element.textContent || '').trim().toLowerCase();
         }
 
-        const matches = actualStr.length > 0 && (actualStr === expectedStr || actualStr.includes(expectedStr) || expectedStr.includes(actualStr));
+        const isPhoneVerify = type === 'tel' || field.intent === 'phone' || (/phone|mobile|tel\b/i.test(field.label || '') && !/country/i.test(field.label || ''));
+        let matches = actualStr.length > 0 && (actualStr === expectedStr || actualStr.includes(expectedStr) || expectedStr.includes(actualStr));
+        if (!matches && isPhoneVerify && actualStr.length >= 7) {
+            const aDigits = actualStr.replace(/\D/g, '').slice(-10);
+            const eDigits = expectedStr.replace(/\D/g, '').slice(-10);
+            if (aDigits.length >= 7 && aDigits === eDigits) matches = true;
+        }
+        if (!matches && (isCombobox || type === 'custom-select') && actualStr.length > 0) {
+            const pickCheck = this.pickBestDropdownOption([actualStr], expectedStr, field.label || '');
+            if (pickCheck && pickCheck.score >= 0.45) matches = true;
+            else if (/^\d{1,2}$/.test(expectedStr)) {
+                const MONTH_ABBR = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+                const mNum = parseInt(expectedStr, 10);
+                if (mNum >= 1 && mNum <= 12 && actualStr.startsWith(MONTH_ABBR[mNum - 1])) matches = true;
+            }
+        }
         const isInvalid = element.getAttribute && element.getAttribute('aria-invalid') === 'true';
 
         // Check for visible error message container (supports LinkedIn Easy Apply & standard ATS error nodes)
         const container = (typeof element.closest === 'function')
             ? element.closest('.fb-dash-form-element, .artdeco-text-input--container, .form-group, [data-automation-id="formField"], .field, fieldset') || element.parentElement
             : element.parentElement;
-        const errorNode = container ? container.querySelector('.has-error, .is-invalid, .invalid-feedback, .error-message, [role="alert"], .artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element__error-message') : null;
+        const errorNode = (container && typeof container.querySelector === 'function')
+            ? container.querySelector('.has-error, .is-invalid, .invalid-feedback, .error-message, [role="alert"], .artdeco-inline-feedback--error, [data-test-form-element-error], .fb-dash-form-element__error-message')
+            : null;
         const errorText = errorNode ? (errorNode.textContent || errorNode.innerText || '').trim() : '';
 
         let counterMax = (typeof element.maxLength === 'number' && element.maxLength > 0 && element.maxLength < 100000) ? element.maxLength : 0;
@@ -2274,8 +2775,9 @@ class AutonomousAgentOrchestrator {
 
         const applyNativeSync = (item, desiredState = true) => {
             const { inputEl } = item;
-            if (!inputEl) return;
-            if (inputEl.tagName === 'INPUT') {
+            const keyTarget = item.clickTargetEl || item.ariaRadioEl || inputEl;
+            if (!inputEl && !keyTarget) return;
+            if (inputEl && inputEl.tagName === 'INPUT') {
                 try {
                     const desc = (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked'))
                         || (typeof window !== 'undefined' && window.HTMLInputElement && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'checked'));
@@ -2291,8 +2793,16 @@ class AutonomousAgentOrchestrator {
                     inputEl.dispatchEvent(new Event('input', { bubbles: true }));
                     inputEl.dispatchEvent(new Event('change', { bubbles: true }));
                 }
+            } else if (desiredState && keyTarget) {
+                try { keyTarget.focus?.(); } catch (e) {}
+                if (typeof KeyboardEvent !== 'undefined' && typeof keyTarget.dispatchEvent === 'function') {
+                    keyTarget.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', keyCode: 32, bubbles: true, cancelable: true }));
+                    keyTarget.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', keyCode: 32, bubbles: true, cancelable: true }));
+                } else if (typeof keyTarget.click === 'function') {
+                    keyTarget.click();
+                }
             }
-            if (inputEl.shadowRoot && typeof inputEl.shadowRoot.querySelector === 'function') {
+            if (inputEl && inputEl.shadowRoot && typeof inputEl.shadowRoot.querySelector === 'function') {
                 const inner = inputEl.shadowRoot.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]');
                 if (inner) {
                     if (inner.tagName === 'INPUT') inner.checked = desiredState;
@@ -2310,12 +2820,17 @@ class AutonomousAgentOrchestrator {
             if (desiredState && isOptionChecked(item)) return true;
             if (!desiredState && !isOptionChecked(item)) return true;
 
-            try { clickTargetEl.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+            this.scrollIfNeeded(clickTargetEl);
             if (this.cursor) {
                 this.cursor.setStatus?.(`Selecting option: "${item.label || item.value}"...`, '☑️', 'moving');
                 await this.cursor.moveTo?.(clickTargetEl);
                 this.cursor.highlightElement?.(clickTargetEl);
                 await this.cursor.click?.(clickTargetEl);
+            }
+
+            if (desiredState && this.actionExecutor && typeof this.actionExecutor.forceSelectRadioOption === 'function') {
+                const forceOk = await this.actionExecutor.forceSelectRadioOption(item, options);
+                if (forceOk) return true;
             }
 
             dispatchPointerMouse(clickTargetEl);
@@ -2659,21 +3174,38 @@ class AutonomousAgentOrchestrator {
             return !/^(?:select|choose|--|\bselect\s*an\s*option\b|\bchoose\s*one\b|\bnone\b)$/i.test(text);
         }
 
-        // 4. Custom Dropdowns, Comboboxes & ARIA listboxes
+        // 4. Custom Dropdowns, Comboboxes & ARIA listboxes (handles React-Select .select__placeholder vs .select__single-value)
         if (field.type === 'custom-select' || (typeof element.getAttribute === 'function' && (element.getAttribute('role') === 'combobox' || element.getAttribute('role') === 'listbox'))) {
+            const placeholderRe = /^(?:select|choose|search|type\s+to\s+search|please\s+(?:select|choose)|--|\bselect\s*an\s*option\b)(?:\.{0,3})$/i;
+            const comboWrapper = typeof element.closest === 'function' ? element.closest('.select__control, .select2-container, [data-combobox]') : null;
+            if (comboWrapper && typeof comboWrapper.querySelector === 'function') {
+                const singleVal = comboWrapper.querySelector('.select__single-value, .select2-selection__rendered');
+                if (singleVal) {
+                    const svText = (singleVal.textContent || singleVal.innerText || '').trim();
+                    if (svText.length > 0 && !placeholderRe.test(svText)) return true;
+                }
+                const placeholderEl = comboWrapper.querySelector('.select__placeholder, .select2-selection__placeholder');
+                if (placeholderEl && !element.value) return false;
+            }
+
             const ariaSelected = (typeof element.querySelector === 'function')
-                ? element.querySelector('[aria-selected="true"], [class*="singleValue"], .selected-option, .is-selected, [class*="value-container"]')
+                ? element.querySelector('[aria-selected="true"], [class*="singleValue"], .selected-option, .is-selected')
                 : null;
             if (ariaSelected) {
                 const text = (ariaSelected.textContent || '').trim();
-                return text.length > 0 && !/^(?:select|choose|--|\bselect\s*an\s*option\b)/i.test(text) && text.toLowerCase() !== (field.label || '').toLowerCase();
+                return text.length > 0 && !placeholderRe.test(text) && text.toLowerCase() !== (field.label || '').toLowerCase();
             }
 
             const valAttr = (typeof element.getAttribute === 'function' ? (element.getAttribute('data-value') || element.getAttribute('aria-valuenow')) : '') || '';
-            if (valAttr && !/^(?:select|choose|--)/i.test(valAttr)) return true;
+            if (valAttr && !placeholderRe.test(valAttr)) return true;
+
+            if (element.tagName === 'INPUT' && element.value && !placeholderRe.test(String(element.value).trim())) {
+                const hasVisiblePlaceholder = Boolean(comboWrapper && typeof comboWrapper.querySelector === 'function' && comboWrapper.querySelector('.select__placeholder, .select2-selection__placeholder'));
+                if (!hasVisiblePlaceholder) return true;
+            }
 
             const innerText = (element.innerText || element.textContent || '').trim();
-            if (innerText.length > 0 && !/^(?:select|choose|--|\bselect\s*an\s*option\b)/i.test(innerText) && innerText.toLowerCase() !== (field.label || '').toLowerCase()) {
+            if (innerText.length > 0 && !placeholderRe.test(innerText) && innerText.toLowerCase() !== (field.label || '').toLowerCase()) {
                 return true;
             }
             return false;
@@ -2806,7 +3338,7 @@ class AutonomousAgentOrchestrator {
         if (!inputEl) return [];
         const seen = new Set();
         const results = [];
-        const optionSel = '[role="option"], .select__option, .select2-results__option, .MuiAutocomplete-option, [data-radix-collection-item], li[data-value], [role="listbox"] li, [role="listbox"] [tabindex], .c-autocomplete__item, .c-country-select__item';
+        const optionSel = '[role="option"], .pac-container .pac-item, .pac-item, .select__option, .select2-results__option, .MuiAutocomplete-option, [data-radix-collection-item], li[data-value], [role="listbox"] li, [role="listbox"] [tabindex], .c-autocomplete__item, .c-country-select__item';
 
         const addUnique = (nodes = []) => {
             for (const el of nodes) {
@@ -2858,7 +3390,7 @@ class AutonomousAgentOrchestrator {
             this._collectShadowRoots(document, new Set(), roots);
         }
 
-        const portalOptionSel = '[role="listbox"] [role="option"], .select__option, .select2-results__option, .MuiAutocomplete-option, [data-radix-collection-item], [role="option"], .c-autocomplete__item, .c-country-select__item';
+        const portalOptionSel = '[role="listbox"] [role="option"], .pac-container .pac-item, .pac-item, .select__option, .select2-results__option, .MuiAutocomplete-option, [data-radix-collection-item], [data-testid*="option" i], [role="option"], .c-autocomplete__item, .c-country-select__item';
         for (const root of roots) {
             if (!root || typeof root.querySelectorAll !== 'function') continue;
             try {
@@ -2957,11 +3489,20 @@ class AutonomousAgentOrchestrator {
 
         const expandAliases = (str) => {
             return str
+                .replace(/[\u2018\u2019]/g, "'")
                 .replace(/\bb\.?\s*tech\b/g, 'bachelor of technology')
                 .replace(/\bb\.?\s*e\.?\b/g, 'bachelor of engineering')
                 .replace(/\bm\.?\s*tech\b/g, 'master of technology')
                 .replace(/\bb\.?\s*s\.?\b|\bbsc\b/g, 'bachelor of science')
                 .replace(/\bm\.?\s*s\.?\b|\bmsc\b/g, 'master of science')
+                .replace(/\b(bachelor(?:'?s)?(?:\s+degree)?|undergraduate)\b(?!\s+of\b)/g, 'bachelor degree')
+                .replace(/\b(master(?:'?s)?(?:\s+degree)?|postgraduate)\b(?!\s+of\b)/g, 'master degree')
+                .replace(/\b(ph\.?\s*d\.?|doctorate|doctoral(?:\s+degree)?)\b/g, 'phd')
+                .replace(/\b(high\s*school|12th|secondary\s*school|diploma)\b/g, 'high school')
+                .replace(/\bai\b/g, 'artificial intelligence')
+                .replace(/\bml\b/g, 'machine learning')
+                .replace(/\biot\b/g, 'internet of things')
+                .replace(/\b(cs|cse)\b/g, 'computer science')
                 .replace(/\bu\.?s\.?a?\.?\b|\bunited states of america\b/g, 'united states')
                 .replace(/\bu\.?k\.?\b|\bgreat britain\b|\bbritain\b/g, 'united kingdom')
                 .replace(/\buae\b/g, 'united arab emirates')
@@ -3086,6 +3627,26 @@ class AutonomousAgentOrchestrator {
                     const jaccard = unionSize > 0 ? tokenHits / unionSize : 0;
                     const dice = diceSimilarity(wantClean, optClean);
                     score = Math.min(0.84, (jaccard * 0.55) + (dice * 0.45));
+
+                    // Generic degree level match (e.g. "bachelor of technology" -> "Bachelor's Degree" when no specific major opt exists)
+                    if (/^bachelor\b/.test(wantClean) && optClean === 'bachelor degree') {
+                        score = Math.max(score, 0.88);
+                    } else if (/^master\b/.test(wantClean) && optClean === 'master degree') {
+                        score = Math.max(score, 0.88);
+                    }
+                    // Discipline / Degree domain-alias fallback (e.g. "AI & IoT" -> "Computer Science")
+                    if (/\b(discipline|field\s*of\s*study|branch|major|degree)\b/i.test(questionLabel) &&
+                        (wantClean.includes('artificial intelligence') || wantClean.includes('machine learning') || wantClean.includes('data science') || wantClean.includes('information technology')) &&
+                        norm.full.includes('computer science')) {
+                        score = Math.max(score, 0.72);
+                    }
+                    // Country dial-code fallback when options show only "+91" style items
+                    if (/\bcountry\b/i.test(questionLabel) && this.brain?.profile?.country_code) {
+                        const pDial = String(this.brain.profile.country_code).trim().toLowerCase();
+                        if (pDial && (rawText.toLowerCase().trim() === pDial || norm.full === pDial)) {
+                            score = Math.max(score, 0.78);
+                        }
+                    }
                 }
             }
 
@@ -3259,16 +3820,21 @@ class AutonomousAgentOrchestrator {
             }
         }
 
+        const isLocationFieldQ = /\b(location|city|town)\b/i.test(cleanLabel) && !/\bcountry\b/i.test(cleanLabel);
+        const isSchoolFieldQ = /\b(school|university|college|institution|alma\s*mater)\b/i.test(cleanLabel);
+        const rawSearchQuery = (isLocationFieldQ && candidate.includes(',')) ? candidate.split(',')[0].trim() : candidate;
+
         // Step B: Clear existing text
         setNativeInputValue(el, '');
         dispatchInput(el, '', false);
 
-        // Step C: Type targetValue via native setter + InputEvent/Event('input') + change + keyup
-        setNativeInputValue(el, candidate);
-        dispatchInput(el, candidate, true);
+        // Step C: Type targetValue (or short city search query for geolocation autocomplete) via native setter + InputEvent/Event('input') + change + keyup
+        setNativeInputValue(el, rawSearchQuery);
+        dispatchInput(el, rawSearchQuery, true);
 
         // Step D: Wait with MutationObserver + short poll interval (up to 2,000ms) for options or empty state
         const maxWaitMs = Number.isFinite(field.comboboxWaitMs) ? field.comboboxWaitMs : 2000;
+        const pollMs = Number.isFinite(field.pollIntervalMs) ? field.pollIntervalMs : (maxWaitMs >= 500 ? 150 : 50);
         const waitForDropdownResults = async () => {
             const checkNow = () => {
                 const opts = this.findVisibleDropdownOptions(el);
@@ -3283,7 +3849,7 @@ class AutonomousAgentOrchestrator {
             if (!bodyTarget) {
                 const deadline = Date.now() + maxWaitMs;
                 while (Date.now() < deadline) {
-                    await sleepMs(60);
+                    await sleepMs(pollMs);
                     const snap = checkNow();
                     if (snap) return snap;
                 }
@@ -3315,7 +3881,7 @@ class AutonomousAgentOrchestrator {
                 poller = setInterval(() => {
                     const snap = checkNow();
                     if (snap) finish(snap);
-                }, 50);
+                }, pollMs);
 
                 timer = setTimeout(() => {
                     finish({ opts: this.findVisibleDropdownOptions(el), hasEmptyState: this._hasEmptyDropdownState(el) });
@@ -3326,13 +3892,33 @@ class AutonomousAgentOrchestrator {
         const snapshot = await waitForDropdownResults();
 
         // Step E: Handle empty-state / no selectable results
+        // For School/Institution comboboxes that permit custom school names when directory has no match, commit custom text + Enter
+        if ((snapshot.hasEmptyState || snapshot.opts.length === 0) && isSchoolFieldQ) {
+            setNativeInputValue(el, candidate);
+            dispatchInput(el, candidate, true);
+            if (typeof KeyboardEvent !== 'undefined' && typeof el.dispatchEvent === 'function') {
+                try {
+                    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                    el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+                } catch (e) {}
+            }
+            try { el.blur?.(); } catch (e) {}
+            await sleepMs(60);
+            if (String(el.value || '').trim().length > 0 && el.getAttribute?.('aria-invalid') !== 'true') {
+                if (typeof this.dismissLingeringPopoffs === 'function') {
+                    await this.dismissLingeringPopoffs();
+                }
+                return true;
+            }
+        }
         if (snapshot.hasEmptyState || snapshot.opts.length === 0) {
             console.warn(`[AgentOrchestrator] ⚠️ Searchable combobox "${cleanLabel}" returned no selectable results for "${candidate}". Clearing and asking user.`);
             return await promptFallback('no_results');
         }
 
         // Step F: Ranked option scoring & selection
-        const picked = this.pickBestDropdownOption(snapshot.opts, candidate, cleanLabel);
+        const picked = this.pickBestDropdownOption(snapshot.opts, candidate, cleanLabel) ||
+            (rawSearchQuery !== candidate ? this.pickBestDropdownOption(snapshot.opts, rawSearchQuery, cleanLabel) : null);
         if (!picked || !picked.element) {
             console.warn(`[AgentOrchestrator] ⚠️ No sufficiently similar option (>= 0.45) for "${candidate}" in "${cleanLabel}". Clearing and prompting user.`);
             return await promptFallback('no_results');
@@ -4022,17 +4608,33 @@ class AutonomousAgentOrchestrator {
     }
 
     /**
+     * Scroll element into view ONLY if it sits outside the comfortable viewport band [80px, innerHeight - 100px].
+     * Prevents erratic up-and-down page jumping.
+     */
+    scrollIfNeeded(el) {
+        if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+        const rect = el.getBoundingClientRect();
+        const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+        const topMargin = 80;
+        const bottomMargin = Math.max(topMargin + 40, vh - 100);
+        if (rect.top >= topMargin && rect.bottom <= bottomMargin) {
+            return false;
+        }
+        if (typeof el.scrollIntoView === 'function') {
+            try {
+                el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                return true;
+            } catch (e) {}
+        }
+        return false;
+    }
+
+    /**
      * Sort fields strictly by visual on-screen coordinates (top-to-bottom, left-to-right)
      * Guarantees monotonic downward progression without random jumping or scrolling.
      */
     sortFieldsSequentially(fields) {
         if (!Array.isArray(fields) || fields.length <= 1) return fields;
-
-        const DropdownClass = (typeof window !== 'undefined' && window.DropdownInteractionEngine) ||
-            (typeof DropdownInteractionEngine !== 'undefined' ? DropdownInteractionEngine : null);
-        if (DropdownClass && typeof DropdownClass.sortFieldsSequentially === 'function') {
-            return DropdownClass.sortFieldsSequentially(fields);
-        }
 
         const scrollY = (typeof window !== 'undefined' && typeof window.scrollY === 'number' ? window.scrollY : 0);
         const scrollX = (typeof window !== 'undefined' && typeof window.scrollX === 'number' ? window.scrollX : 0);
@@ -4043,19 +4645,27 @@ class AutonomousAgentOrchestrator {
 
             if (!elA || !elB) return 0;
 
-            const rectA = elA.getBoundingClientRect ? elA.getBoundingClientRect() : { top: 0, left: 0 };
-            const rectB = b.getBoundingClientRect ? b.getBoundingClientRect() : { top: 0, left: 0 };
+            const rectA = typeof elA.getBoundingClientRect === 'function' ? elA.getBoundingClientRect() : { top: 0, left: 0 };
+            const rectB = typeof elB.getBoundingClientRect === 'function' ? elB.getBoundingClientRect() : { top: 0, left: 0 };
 
             const topA = (rectA.top || 0) + scrollY;
             const topB = (rectB.top || 0) + scrollY;
             const leftA = (rectA.left || 0) + scrollX;
             const leftB = (rectB.left || 0) + scrollX;
 
-            // Same visual row (within 8px): sort left-to-right, otherwise top-to-bottom
+            // Same visual row (within 8px): sort left-to-right, otherwise strictly top-to-bottom
             if (Math.abs(topA - topB) > 8) {
                 return topA - topB;
             }
-            return leftA - leftB;
+            if (Math.abs(leftA - leftB) > 4) {
+                return leftA - leftB;
+            }
+            if (typeof elA.compareDocumentPosition === 'function' && typeof Node !== 'undefined') {
+                const pos = elA.compareDocumentPosition(elB);
+                if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+                if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+            }
+            return 0;
         });
     }
 
@@ -4622,8 +5232,11 @@ class AutonomousAgentOrchestrator {
      */
     emitProgress(step, desc, extra = {}) {
         try {
-            const total = this.stats.total || 0;
-            const processed = (this.stats.filled || 0) + (this.stats.skipped || 0) + (this.stats.failed || 0);
+            const rawTotal = this.stats.total || 0;
+            const rawProcessed = (this.stats.filled || 0) + (this.stats.skipped || 0) + (this.stats.failed || 0);
+            const total = Math.max(rawTotal, rawProcessed);
+            this.stats.total = total;
+            const processed = total > 0 ? Math.min(rawProcessed, total) : rawProcessed;
             const percent = extra.percent !== undefined
                 ? extra.percent
                 : (total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0);
@@ -4633,7 +5246,7 @@ class AutonomousAgentOrchestrator {
                     type: 'AGENT_PROGRESS',
                     step,
                     desc,
-                    stats: { ...this.stats },
+                    stats: { ...this.stats, total },
                     percent,
                     isRunning: this.isRunning,
                     ...extra
@@ -4824,6 +5437,10 @@ class AutonomousAgentOrchestrator {
     async stop(clearSession = true) {
         this.isRunning = false;
         this.isPaused = false;
+        this.activeField = null;
+        this._pendingResumeIndex = null;
+        this.detachReverseSyncListener();
+        this.detachUserCursorAnchorTracker();
         if (typeof this._externalAskResolver === 'function') {
             try { this._externalAskResolver(null); } catch (e) {}
             this._externalAskResolver = null;
@@ -4832,7 +5449,7 @@ class AutonomousAgentOrchestrator {
         waiters.forEach(fn => { try { fn(); } catch (e) {} });
         this.currentWaitingField = null;
         this.setState('STOPPED', 'Agent stopped.', '⏹');
-        this.emitProgress('stopped', 'Agent stopped.', { isRunning: false, done: true, state: 'STOPPED' });
+        this.emitProgress('stopped', 'Agent stopped.', { isRunning: false, done: true, state: 'STOPPED', status: 'STOPPED' });
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
             chrome.runtime.sendMessage({ type: 'CDP_DETACH' }).catch(() => { });
         }

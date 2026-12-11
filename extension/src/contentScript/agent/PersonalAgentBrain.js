@@ -767,7 +767,7 @@ class PersonalAgentBrain {
             'reference_name', 'reference_email', 'reference_phone', 'reference_company', 'reference_relationship'
         ]);
 
-        const explicitFactualRegex = /\b(first\s*name|middle\s*name|last\s*name|full\s*name|legal\s*name|e-?mail|phone|mobile|country\s*code|dial\s*code|present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|\baddress\b|zip|postal|pin\s*code|linkedin|github|twitter|\bx\b.*profile|portfolio|website|other\s*social|social\s*network|social\s*profile|social\s*media|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)|hourly\s*rate|notice\s*period|earliest\s*(?:start\s*)?date|start\s*date|joining\s*date|how\s*soon|cgpa|gpa|percentage|marks|graduation\s*year|grad\s*year|passing\s*year|completion\s*year|degree|university|college|school|branch|major|speciali[sz]ation|certif(?:ication|ied)|license|passport|pan\s*(?:card|number)?|aadhaar|roll\s*no|enrollment|gender|sex|ethnicity|veteran|disability|authorized\s*to\s*work|legal.*work|eligib(?:le|ility)|require.*sponsorship|visa\s*sponsorship|ever\s*worked\s*for|former\s*employee|essential\s*functions|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing)|years?\s*(?:of\s*)?(?:work\s*)?experience|yoe|if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|have\s*you\s*ever|do\s*you\s*(?:have|hold|possess|currently)|are\s*you\s*(?:willing|able|open|authorized|eligible|over\s*18))\b/i;
+        const explicitFactualRegex = /\b(first\s*name|middle\s*name|last\s*name|full\s*name|legal\s*name|e-?mail|phone|mobile|country\s*code|dial\s*code|present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|\baddress\b|zip|postal|pin\s*code|linkedin|github|twitter|\bx\b.*profile|portfolio|website|other\s*social|social\s*network|social\s*profile|social\s*media|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)|hourly\s*rate|notice\s*period|earliest\s*(?:start\s*)?date|start\s*date(?:\s*month|\s*year)?|end\s*date(?:\s*month|\s*year)?|joining\s*date|how\s*soon|cgpa|gpa|percentage|marks|graduation\s*year|grad\s*year|passing\s*year|completion\s*year|degree|university|college|school|discipline|field\s*of\s*study|branch|major|speciali[sz]ation|applicant\s*privacy|privacy\s*policy|certif(?:ication|ied)|license|passport|pan\s*(?:card|number)?|aadhaar|roll\s*no|enrollment|gender|sex|ethnicity|veteran|disability|authorized\s*to\s*work|legal.*work|eligib(?:le|ility)|require.*sponsorship|visa\s*sponsorship|ever\s*worked\s*for|former\s*employee|essential\s*functions|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing)|years?\s*(?:of\s*)?(?:work\s*)?experience|yoe|if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|have\s*you\s*ever|do\s*you\s*(?:have|hold|possess|currently)|are\s*you\s*(?:willing|able|open|authorized|eligible|over\s*18))\b/i;
 
         const explicitBehavioralRegex = /\b(why\s*(?:do\s*you\s*want|are\s*you\s*interested|this\s*company|join|our\s*company|should\s*we\s*hire|apply|here)|tell\s*(?:us|me)\s*about\s*(?:yourself|a\s*time|a\s*project|an\s*achievement|a\s*challenge)|describe\s*(?:a|your|an)|elaborate|explain\s*(?:your|why|how)|how\s+(?:have|did|would|do)\s+you\s+(?:use|used|apply|build|built|design|architect|implement|handle|solve)|what\s*makes\s*you\s*(?:a\s*)?(?:good|great)\s*fit|what\s*(?:excites|attracts|motivates)\s*you|cover\s*letter|career\s*goals?|strengths?|weaknesses?|greatest\s*achievement|biggest\s*challenge|proud\s*of|summary\s*of\s*qualifications)\b/i;
 
@@ -1347,9 +1347,22 @@ Exact replacement value:`;
             return false;
         }
 
+        // Choice / radio / select groups whose answer matches an explicit option (e.g. Yes/No/categorical bracket)
+        // bypass free-text format validators like URL or digit-only requirements.
+        const isChoiceWithOptions = Boolean(
+            fieldData.type === 'radio' ||
+            fieldData.role === 'radiogroup' ||
+            fieldData.fieldKind === 'yes_no' ||
+            fieldData.fieldKind === 'radio_group' ||
+            (Array.isArray(fieldData.options) && fieldData.options.some(o => {
+                const t = String(typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).trim().toLowerCase();
+                return t === str.toLowerCase();
+            }))
+        );
+
         // 2.5 Universal Per-Field Format Validators (Email, Phone, Names, Street Address, State, Company, Title, YOE)
         const scannerHelpers = getUniversalScannerHelpers();
-        if (scannerHelpers && typeof scannerHelpers.validateFieldValue === 'function') {
+        if (!isChoiceWithOptions && scannerHelpers && typeof scannerHelpers.validateFieldValue === 'function') {
             let inferredKey = intent;
             if (!inferredKey || inferredKey === 'unknown') {
                 if (fieldData.type === 'email' || /\be-?mail\b/i.test(label)) inferredKey = 'email';
@@ -1372,7 +1385,7 @@ Exact replacement value:`;
         // 3. Reject non-numeric text (or long prose essays) in numeric / salary / year / CGPA / stipend fields
         const isSalaryField = ['expected_salary', 'current_salary'].includes(intent) || /\b(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)\b/i.test(label);
         const isNumericField = ['gpa', 'graduation_year', 'years_of_experience', 'relevant_experience'].includes(intent) || /\b(cgpa|gpa|percentage|marks|year\s*of\s*completion|graduation\s*year|passing\s*year|completion\s*year|stipend|hourly\s*(?:rate|compensation))\b/i.test(label) || isSalaryField || fieldData.type === 'number';
-        if (isNumericField && !/\d/.test(str)) {
+        if (!isChoiceWithOptions && isNumericField && !/\d/.test(str)) {
             return false;
         }
         if (isSalaryField && (str.length > 25 || str.split(/\s+/).length > 4)) {
@@ -1409,9 +1422,12 @@ Exact replacement value:`;
         }
 
         // 6. Social / URL field strict guard: require valid URL or @handle and reject already-used URLs on the page
-        const isSocialOrUrlField = ['social_other', 'social_network', 'linkedin', 'github', 'twitter', 'portfolio'].includes(intent) ||
+        //    (Skip URL syntax enforcement when the field is a radio/choice group whose valid options are Yes/No/categorical)
+        const isSocialOrUrlField = !isChoiceWithOptions && (
+            ['social_other', 'social_network', 'linkedin', 'github', 'twitter', 'portfolio'].includes(intent) ||
             /\b(social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label) ||
-            fieldData.type === 'url';
+            fieldData.type === 'url'
+        );
         if (isSocialOrUrlField) {
             if (!/^(https?:\/\/|www\.|@)/i.test(str)) {
                 return false;
@@ -1723,27 +1739,37 @@ Candidate Profile & Resume Evidence:
 
         // --- STRICT FACTUAL_PROFILE & UNKNOWN_FACTUAL WATERFALL (never calls SmartAnswerEngine.open) ---
         // Step 1: Verified Active Persona / profile fields & explicit option matches (confidence: 1.0)
+        const optTexts = Array.isArray(fieldData.options)
+            ? fieldData.options.map(o => String(typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).trim()).filter(Boolean)
+            : [];
+        const isFixedChoice = Boolean(fieldData.type === 'radio' || fieldData.role === 'radiogroup' || fieldData.tagName === 'SELECT');
+        const matchesExactOpt = (v) => v && optTexts.some(o => o.toLowerCase() === String(v).trim().toLowerCase());
+
         const deterministicVal = this.getDeterministicValue(rawLabel, intent, { ...fieldData, context, usedValues });
         const validDet = validateResolved(deterministicVal);
-        if (validDet !== null) {
+        if (validDet !== null && (optTexts.length === 0 || matchesExactOpt(validDet))) {
             if (cacheKey) this.answerCache.set(cacheKey, validDet);
             return { value: validDet, source: 'deterministic_profile', confidence: 1.0, questionKind };
+        }
+
+        if (optTexts.length > 0) {
+            const matchedOption = await this.matchOption(fieldData, { ...context, usedValues });
+            const validOpt = validateResolved(matchedOption);
+            if (validOpt !== null) {
+                return { value: validOpt, source: 'option_matcher', confidence: 0.90, questionKind };
+            }
+            if (validDet !== null && !isFixedChoice) {
+                if (cacheKey) this.answerCache.set(cacheKey, validDet);
+                return { value: validDet, source: 'deterministic_profile', confidence: 1.0, questionKind };
+            }
         }
 
         if (questionKind === 'FACTUAL_PROFILE') {
             const semanticMapMatch = this.matchSemanticSynonym(displayLabel, fieldData, usedValues);
             const validSem = validateResolved(semanticMapMatch);
-            if (validSem !== null) {
+            if (validSem !== null && (!isFixedChoice || optTexts.length === 0 || matchesExactOpt(validSem))) {
                 if (cacheKey) this.answerCache.set(cacheKey, validSem);
                 return { value: validSem, source: 'local_semantic_map', confidence: 0.85, questionKind };
-            }
-        }
-
-        if (fieldData.options && fieldData.options.length > 0) {
-            const matchedOption = await this.matchOption(fieldData, { ...context, usedValues });
-            const validOpt = validateResolved(matchedOption);
-            if (validOpt !== null) {
-                return { value: validOpt, source: 'option_matcher', confidence: 0.85, questionKind };
             }
         }
 
@@ -1977,6 +2003,87 @@ Candidate Knowledge Base:
     }
 
     /**
+     * Merge Active Persona education fields first, falling back cleanly to resumeData.education[0] and resumeText
+     */
+    getPrimaryEducation() {
+        const p = this.profile || {};
+        const edu0 = this.resumeData?.education?.[0] || {};
+        const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+        const normalizeMonthName = (raw) => {
+            if (raw === null || raw === undefined) return null;
+            const s = String(raw).trim();
+            if (!s) return null;
+            const num = parseInt(s, 10);
+            if (Number.isFinite(num) && num >= 1 && num <= 12 && /^\d{1,2}$/.test(s)) {
+                return MONTH_NAMES[num - 1];
+            }
+            const low = s.toLowerCase();
+            const found = MONTH_NAMES.find(m => m.toLowerCase() === low || m.toLowerCase().startsWith(low.slice(0, 3)));
+            return found || null;
+        };
+        const parseEduDatePart = (dateStr, part) => {
+            if (!dateStr) return null;
+            const str = String(dateStr).trim();
+            if (part === 'year') {
+                const ym = str.match(/\b(19\d{2}|20\d{2})\b/);
+                return ym ? ym[1] : null;
+            }
+            const mText = str.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i);
+            if (mText) return normalizeMonthName(mText[1]);
+            const slashMatch = str.match(/^(0?[1-9]|1[0-2])[\/\-]/);
+            if (slashMatch) return normalizeMonthName(slashMatch[1]);
+            return null;
+        };
+
+        const dateRange = String(edu0.dates || '').trim();
+        const rangeParts = dateRange ? dateRange.split(/\s*[-\u2013\u2014to]+\s*/i) : [];
+        const startDateStr = edu0.startDate || rangeParts[0] || '';
+        const endDateStr = edu0.endDate || (rangeParts.length > 1 ? rangeParts[rangeParts.length - 1] : '');
+
+        const school = String(
+            p.university || p.school || p.college ||
+            edu0.school || edu0.institution || edu0.university || edu0.college || ''
+        ).trim() || null;
+
+        const degree = String(p.degree || p.qualification || edu0.degree || '').trim() || null;
+
+        let discipline = String(
+            p.discipline || p.field_of_study || p.fieldOfStudy || p.branch || p.major ||
+            edu0.discipline || edu0.fieldOfStudy || edu0.field_of_study || edu0.major || edu0.branch || ''
+        ).trim() || null;
+        if (!discipline && this.resumeText) {
+            const m = this.resumeText.match(/\b(Computer Science(?:\s*(?:and|&)\s*Engineering)?|CSE|Information Technology|Electronics(?:\s*(?:and|&)\s*Communication)?|ECE|Artificial Intelligence(?:\s*(?:and|&)\s*(?:Machine Learning|IoT|Data Science))?|AI\s*(?:&|and)\s*(?:ML|IoT)|Machine Learning|Data Science|Mechanical Engineering)\b/i);
+            if (m) discipline = m[1].trim();
+        }
+
+        const startMonth = normalizeMonthName(p.education_start_month || p.start_month || edu0.startMonth)
+            || parseEduDatePart(startDateStr, 'month')
+            || null;
+        const startYear = String(
+            p.education_start_year || p.start_year || edu0.startYear || parseEduDatePart(startDateStr, 'year') || ''
+        ).trim() || null;
+        const endMonth = normalizeMonthName(p.education_end_month || p.end_month || edu0.endMonth)
+            || parseEduDatePart(endDateStr, 'month')
+            || null;
+
+        let endYear = String(
+            p.education_end_year || p.end_year || p.graduation_year || edu0.endYear || edu0.year || parseEduDatePart(endDateStr, 'year') || ''
+        ).trim() || null;
+        if (!endYear && this.resumeText) {
+            const m = this.resumeText.match(/(?:202[0-9]|2030)\b/);
+            if (m) endYear = m[0];
+        }
+
+        let gpa = (p.cgpa || p.gpa || edu0.gpa) ? String(p.cgpa || p.gpa || edu0.gpa).trim() : null;
+        if (!gpa && this.resumeText) {
+            const m = this.resumeText.match(/(?:cgpa|gpa)[:\s-]*(\d+(?:\.\d+)?)/i);
+            if (m) gpa = m[1];
+        }
+
+        return { school, degree, discipline, startMonth, startYear, endMonth, endYear, gpa, normalizeMonthName };
+    }
+
+    /**
      * Unified profile & customFields key normalizer across camelCase, snake_case, and human labels
      */
     getProfileVal(...keys) {
@@ -2074,7 +2181,7 @@ Candidate Knowledge Base:
             return p.last_name || (p.full_name ? p.full_name.split(' ').slice(1).join(' ') : null);
         }
         if (/university|college|school|institution|alma\s*mater/i.test(cleanLabel)) {
-            return p.university || null;
+            return this.getPrimaryEducation().school || null;
         }
         if (/current\s*company|current\s*employer|present\s*company|company\s*name|employer\s*name/i.test(cleanLabel)) {
             return p.current_company || null;
@@ -2167,9 +2274,19 @@ Candidate Knowledge Base:
             if (!cityVal && p.street_address && p.street_address.length <= 60) {
                 cityVal = p.street_address.trim();
             }
-            const isLocationQuestion = /location/i.test(cleanLabel) && !/\bcity\b/i.test(cleanLabel);
+            const isComboLocationField = Boolean(
+                fieldData.isCombobox ||
+                fieldData.role === 'combobox' ||
+                fieldData.type === 'custom-select' ||
+                fieldData.element?.getAttribute?.('role') === 'combobox' ||
+                fieldData.element?.getAttribute?.('aria-autocomplete')
+            );
+            const isLocationQuestion = !isComboLocationField && /location/i.test(cleanLabel) && !/\bcity\b/i.test(cleanLabel);
             if (isLocationQuestion && cityVal && p.country && !cityVal.toLowerCase().includes(p.country.toLowerCase())) {
                 return `${cityVal}, ${p.country}`;
+            }
+            if (isComboLocationField && cityVal && cityVal.includes(',')) {
+                return cityVal.split(',')[0].trim();
             }
             return cityVal || null;
         }
@@ -2266,11 +2383,11 @@ Candidate Knowledge Base:
             return p.disability_status || null;
         }
 
-        // Consent / Privacy / Diversity Disclosure Checkboxes ("I agree", "I confirm")
+        // Consent / Privacy / Diversity Disclosures
         if (
             fieldData.fieldKind === 'checkbox_single' ||
             fieldData.type === 'checkbox' ||
-            /\b(?:i\s*agree|privacy\s*(?:policy|notice|statement)|diversity\s*(?:statement|disclosure)|consent|acknowledge)\b/i.test(cleanLabel)
+            /\b(?:i\s*agree|privacy\s*(?:policy|notice|statement)|applicant\s*privacy|diversity\s*(?:statement|disclosure)|consent|acknowledge)\b/i.test(cleanLabel)
         ) {
             const autoAck = Boolean(
                 p.auto_acknowledge_privacy === true ||
@@ -2279,6 +2396,20 @@ Candidate Knowledge Base:
                 fieldData.context?.autoAcknowledgePrivacy === true ||
                 this.settings?.autoAcknowledgeDisclosures === true
             );
+            const isPrivacyDropdown = /\b(applicant\s*privacy|privacy\s*policy|privacy\s*notice|data\s*privacy)\b/i.test(cleanLabel) &&
+                fieldData.type !== 'checkbox' &&
+                fieldData.fieldKind !== 'checkbox_single' &&
+                (fieldData.tagName === 'SELECT' || fieldData.role === 'combobox' || fieldData.isCombobox || fieldData.type === 'custom-select' || (Array.isArray(fieldData.options) && fieldData.options.length > 0));
+            if (isPrivacyDropdown) {
+                if (Array.isArray(fieldData.options) && fieldData.options.length > 0) {
+                    const agreeOpt = fieldData.options.find(o => {
+                        const t = String(typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).trim();
+                        return /^(i\s*agree|agree|yes|acknowledge|accepted|accept|i\s*acknowledge)$/i.test(t) || /\b(agree|acknowledge|accept)\b/i.test(t);
+                    });
+                    if (agreeOpt) return typeof agreeOpt === 'string' ? agreeOpt : (agreeOpt.value || agreeOpt.label || agreeOpt.optionLabel);
+                }
+                return 'I agree';
+            }
             const isDisclosureContext = /\b(i\s*agree|agree|consent|acknowledge|confirm|privacy|diversity|policy|statement|terms)\b/i.test(
                 `${cleanLabel} ${fieldData.checkboxLabel || ''} ${fieldData.disclosureText || ''}`
             );
@@ -2295,7 +2426,7 @@ Candidate Knowledge Base:
             }
             return noticeVal;
         }
-        if (/earliest\s*(?:start|joining|date|available)|start\s*date|joining\s*date|when\s*can\s*you\s*start|available\s*(?:start\s*)?date|earliest\s*date/i.test(cleanLabel)) {
+        if (!/(?:start|end)\s*date\s*(?:month|year)/i.test(cleanLabel) && /earliest\s*(?:start|joining|date|available)|start\s*date|joining\s*date|when\s*can\s*you\s*start|available\s*(?:start\s*)?date|earliest\s*date/i.test(cleanLabel)) {
             if (!noticeVal) return null;
             const isDateField = inputType === 'date' || /yyyy|dd[\/-]mm|mm[\/-]dd|date/i.test(placeholder) || /date/i.test(nameAttr);
             const formatHint = inputType === 'date' ? 'date_input' : (/dd[\/-]mm/i.test(placeholder) ? 'DD/MM/YYYY' : (/mm[\/-]dd/i.test(placeholder) ? 'MM/DD/YYYY' : 'YYYY-MM-DD'));
@@ -2357,8 +2488,12 @@ Candidate Knowledge Base:
             if (!p.country && !p.work_authorization) return null;
             return this.isEligibleInCountry(targetCountry) ? 'Yes' : 'No';
         }
-        if (/require.*sponsorship|sponsor.*visa/i.test(cleanLabel)) {
-            return p.require_sponsorship || null;
+        if (/require.*(?:any\s*form\s*of\s*)?sponsorship|sponsor.*visa/i.test(cleanLabel)) {
+            if (p.require_sponsorship) return p.require_sponsorship;
+            if (/india/i.test(String(p.country || '')) || (Array.isArray(fieldData.options) && fieldData.options.length > 0 && p.user_confirmed)) {
+                return 'No';
+            }
+            return null;
         }
         if (/hourly.*(?:compensation|rate|salary|range)|compensation\s*range.*hourly|hourly\s*target/i.test(cleanLabel)) {
             return p.hourly_rate || p.target_hourly || null;
@@ -2407,39 +2542,32 @@ Candidate Knowledge Base:
             return p.skills || null;
         }
 
-        // --- 11. Education (Degree, Branch/Specialisation, CGPA, Graduation Year) ---
+        // --- 11. Education (School, Degree, Discipline/Field of Study, Start/End Months & Years, CGPA) ---
+        const edu = this.getPrimaryEducation();
+
+        if (/\bstart\s*(?:date\s*)?month\b|\bfrom\s*month\b|\benrollment\s*month\b/i.test(cleanLabel)) {
+            return edu.startMonth;
+        }
+        if (/\bstart\s*(?:date\s*)?year\b|\bfrom\s*year\b|\benrollment\s*year\b/i.test(cleanLabel)) {
+            return edu.startYear;
+        }
+        if (/\bend\s*(?:date\s*)?month\b|\bgraduation\s*month\b|\bcompletion\s*month\b/i.test(cleanLabel)) {
+            return edu.endMonth;
+        }
+        if (/\bend\s*(?:date\s*)?year\b|\bgraduation\s*year\b|\bgrad\s*year\b|\bpassing\s*year\b|\byear\s*of\s*completion\b|\bbatch\b/i.test(cleanLabel)) {
+            return edu.endYear;
+        }
         if (/\b(cgpa|gpa)\b/i.test(cleanLabel)) {
-            if (p.cgpa || p.gpa) return p.cgpa || p.gpa;
-            if (this.resumeData?.education?.[0]?.gpa) return String(this.resumeData.education[0].gpa);
-            if (this.resumeText) {
-                const m = this.resumeText.match(/(?:cgpa|gpa)[:\s-]*(\d+(?:\.\d+)?)/i);
-                if (m) return m[1];
-            }
-            return null;
+            return edu.gpa;
         }
-        if (/\b(branch|speciali[sz]ation|stream)\b/i.test(cleanLabel)) {
-            if (p.branch || p.major) return p.branch || p.major;
-            if (this.resumeData?.education?.[0]?.major) return this.resumeData.education[0].major;
-            if (this.resumeText) {
-                const m = this.resumeText.match(/\b(Computer Science(?:\s*(?:and|&)\s*Engineering)?|CSE|Information Technology|Electronics(?:\s*(?:and|&)\s*Communication)?|ECE|Artificial Intelligence|Machine Learning|Data Science|Mechanical Engineering)\b/i);
-                if (m) return m[1];
-            }
-            return p.degree || null;
+        if (/\b(discipline|field\s*of\s*study|branch|speciali[sz]ation|stream|major)\b/i.test(cleanLabel)) {
+            return edu.discipline || edu.degree || null;
         }
-        if (/degree|education|major|qualification|highest\s*degree/i.test(cleanLabel)) {
-            return p.degree || null;
+        if (/degree|education|qualification|highest\s*degree/i.test(cleanLabel)) {
+            return edu.degree;
         }
         if (/university|college|school|institution|alma\s*mater/i.test(cleanLabel)) {
-            return p.university || null;
-        }
-        if (/graduation\s*year|grad\s*year|passing\s*year|year\s*of\s*completion|batch/i.test(cleanLabel)) {
-            if (p.graduation_year) return p.graduation_year;
-            if (this.resumeData?.education?.[0]?.year) return String(this.resumeData.education[0].year);
-            if (this.resumeText) {
-                const m = this.resumeText.match(/(?:202[0-9]|2030)\b/);
-                if (m) return m[0];
-            }
-            return null;
+            return edu.school;
         }
 
         // --- 12. Pre-filled Q&A Answers from Profile ---
@@ -2495,9 +2623,21 @@ Candidate Knowledge Base:
         if (profileVal !== null && profileVal !== undefined && String(profileVal).trim() !== '') {
             const pStr = String(profileVal).toLowerCase().trim();
             const expandNorm = (s) => String(s || '').toLowerCase()
+                .replace(/[\u2018\u2019]/g, "'")
                 .replace(/\s*\([^)]*\)\s*/g, ' ')
                 .replace(/\bb\.?\s*tech\b/g, 'bachelor of technology')
+                .replace(/\bb\.?\s*e\.?\b/g, 'bachelor of engineering')
                 .replace(/\bm\.?\s*tech\b/g, 'master of technology')
+                .replace(/\bb\.?\s*s\.?\b|\bbsc\b/g, 'bachelor of science')
+                .replace(/\bm\.?\s*s\.?\b|\bmsc\b/g, 'master of science')
+                .replace(/\b(bachelor(?:'?s)?(?:\s+degree)?|undergraduate)\b(?!\s+of\b)/g, 'bachelor degree')
+                .replace(/\b(master(?:'?s)?(?:\s+degree)?|postgraduate)\b(?!\s+of\b)/g, 'master degree')
+                .replace(/\b(ph\.?\s*d\.?|doctorate|doctoral(?:\s+degree)?)\b/g, 'phd')
+                .replace(/\b(high\s*school|12th|secondary\s*school|diploma)\b/g, 'high school')
+                .replace(/\bai\b/g, 'artificial intelligence')
+                .replace(/\bml\b/g, 'machine learning')
+                .replace(/\biot\b/g, 'internet of things')
+                .replace(/\b(cs|cse)\b/g, 'computer science')
                 .replace(/\bu\.?s\.?a?\.?\b|\bunited states of america\b/g, 'united states')
                 .replace(/\bu\.?k\.?\b|\bgreat britain\b/g, 'united kingdom')
                 .replace(/\bi\s+agree\b|\bi\s+confirm\b/g, 'yes')
@@ -2515,20 +2655,82 @@ Candidate Knowledge Base:
 
             // Try exact match first
             let directOpt = options.find(o => {
-                const raw = (typeof o === 'string' ? o : (o.label || o.value || '')).toLowerCase().trim();
+                const raw = (typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).toLowerCase().trim();
                 const norm = expandNorm(raw);
                 return raw === pStr || norm === pNorm;
             });
             // Try word boundary / normalized substring match next (avoiding 'male' inside 'female' or 'man' inside 'woman')
             if (!directOpt && !/^(male|man|m|fe)$/i.test(pStr)) {
                 directOpt = options.find(o => {
-                    const raw = (typeof o === 'string' ? o : (o.label || o.value || '')).toLowerCase().trim();
+                    const raw = (typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).toLowerCase().trim();
                     const norm = expandNorm(raw);
                     const words = norm.split(/[\s,()\/_-]+/);
-                    return words.includes(pNorm) || (pNorm.length > 3 && (norm.startsWith(pNorm) || norm.includes(pNorm)));
+                    return words.includes(pNorm) || (pNorm.length > 3 && (norm.startsWith(pNorm) || norm.includes(pNorm) || pNorm.includes(norm)));
                 });
             }
-            if (directOpt) return typeof directOpt === 'string' ? directOpt : (directOpt.value || directOpt.label);
+            if (!directOpt && /\b(degree|education|qualification)\b/i.test(label)) {
+                if (/^bachelor\b/.test(pNorm)) {
+                    directOpt = options.find(o => expandNorm(typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')) === 'bachelor degree');
+                } else if (/^master\b/.test(pNorm)) {
+                    directOpt = options.find(o => expandNorm(typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')) === 'master degree');
+                }
+            }
+            // Domain token overlap fallback (e.g., "artificial intelligence & internet of things" -> "Artificial Intelligence" or "Computer Science")
+            if (!directOpt && /\b(discipline|field\s*of\s*study|branch|major|degree|school|university|college)\b/i.test(label)) {
+                const stop = new Set(['and', 'of', 'in', 'the', '&', 'or', 'degree']);
+                const pTokens = pNorm.split(/[\s,()\/&_-]+/).filter(t => t.length >= 2 && !stop.has(t));
+                let bestScore = 0;
+                for (const o of options) {
+                    const raw = (typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).toLowerCase().trim();
+                    const norm = expandNorm(raw);
+                    const oTokens = norm.split(/[\s,()\/&_-]+/).filter(t => t.length >= 2 && !stop.has(t));
+                    if (oTokens.length === 0) continue;
+                    const hits = pTokens.filter(t => oTokens.includes(t) || oTokens.some(ot => ot.startsWith(t) || t.startsWith(ot))).length;
+                    let score = hits / Math.max(pTokens.length, oTokens.length);
+                    if (hits === 0 && (pNorm.includes('artificial intelligence') || pNorm.includes('data science') || pNorm.includes('information technology')) && norm.includes('computer science')) {
+                        score = 0.45;
+                    }
+                    if (score > bestScore && score >= 0.35) {
+                        bestScore = score;
+                        directOpt = o;
+                    }
+                }
+            }
+            // Short 3-letter month abbreviation fallback (e.g. "Aug" <-> "August")
+            if (!directOpt && /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(pNorm)) {
+                const pMon = pNorm.slice(0, 3);
+                directOpt = options.find(o => {
+                    const raw = (typeof o === 'string' ? o : (o.label || o.optionLabel || o.value || '')).toLowerCase().trim();
+                    return raw.startsWith(pMon);
+                });
+            }
+            if (directOpt) return typeof directOpt === 'string' ? directOpt : (directOpt.value || directOpt.label || directOpt.optionLabel);
+        }
+
+        // 1.5 GitHub / Portfolio / Remote / Relocation / Employment Type options from profile & resume
+        if (/github/i.test(label) && (this.getProfileVal('github', 'gitHub', 'githubUrl', 'github_url') || /github\.com\//i.test(this.resumeText || ''))) {
+            const yesOpt = options.find(o => /^(yes|true|y)$/i.test(String(o.label || o.optionLabel || o.value || o).trim()));
+            if (yesOpt) return typeof yesOpt === 'string' ? yesOpt : (yesOpt.value || yesOpt.label || yesOpt.optionLabel);
+        }
+        if (/portfolio|personal\s*(?:website|site)/i.test(label) && this.getProfileVal('portfolio', 'website', 'portfolioUrl')) {
+            const yesOpt = options.find(o => /^(yes|true|y)$/i.test(String(o.label || o.optionLabel || o.value || o).trim()));
+            if (yesOpt) return typeof yesOpt === 'string' ? yesOpt : (yesOpt.value || yesOpt.label || yesOpt.optionLabel);
+        }
+        if (/relocat/i.test(label) && p.willing_to_relocate) {
+            const want = /^no|false/i.test(String(p.willing_to_relocate)) ? 'no' : 'yes';
+            const opt = options.find(o => new RegExp(`^${want}$`, 'i').test(String(o.label || o.optionLabel || o.value || o).trim()));
+            if (opt) return typeof opt === 'string' ? opt : (opt.value || opt.label || opt.optionLabel);
+        }
+        if (/employment\s*type|job\s*type|work\s*type|full[- ]?time|part[- ]?time|internship|contract/i.test(label)) {
+            const empType = this.getProfileVal('employment_type', 'employmentType', 'job_type', 'jobType', 'work_type', 'workType');
+            if (empType) {
+                const lowEmp = empType.toLowerCase();
+                const empOpt = options.find(o => {
+                    const t = String(o.label || o.optionLabel || o.value || o).toLowerCase().trim();
+                    return t === lowEmp || t.includes(lowEmp) || lowEmp.includes(t);
+                });
+                if (empOpt) return typeof empOpt === 'string' ? empOpt : (empOpt.value || empOpt.label || empOpt.optionLabel);
+            }
         }
 
         // 2. Gender Selection (only when profile gender is known)
@@ -3241,13 +3443,19 @@ Reasoning Rules:
             let source = null;
             let conf = 0;
 
+            const optTexts = Array.isArray(node.options)
+                ? node.options.map(o => typeof o === 'string' ? o : (o.label || o.value || '')).filter(Boolean)
+                : [];
+            const isRadioOrSelect = node.role === 'radiogroup' || node.isChoiceGroup || node.tagName === 'SELECT';
+            const matchesOptionExact = (v) => v && optTexts.some(o => o.trim().toLowerCase() === String(v).trim().toLowerCase());
+
             const detVal = this.getDeterministicValue(label, intent, { ...enrichedField, context });
             const validDet = validateCandidate(detVal);
-            if (validDet !== null) {
+            if (validDet !== null && (!isRadioOrSelect || optTexts.length === 0 || matchesOptionExact(validDet))) {
                 matchedVal = validDet;
                 source = 'deterministic_profile';
                 conf = 0.95;
-            } else if (questionKind === 'FACTUAL_PROFILE') {
+            } else if (questionKind === 'FACTUAL_PROFILE' && (!isRadioOrSelect || optTexts.length === 0)) {
                 const syn = validateCandidate(this.matchSemanticSynonym(cleanLabel, enrichedField, usedValues));
                 if (syn !== null) {
                     matchedVal = syn;
@@ -3256,12 +3464,21 @@ Reasoning Rules:
                 }
             }
 
-            if (matchedVal === null && Array.isArray(node.options) && node.options.length > 0) {
+            if (matchedVal === null && optTexts.length > 0) {
                 const optVal = validateCandidate(await this.matchOption(enrichedField, { ...context, usedValues }));
                 if (optVal !== null) {
                     matchedVal = optVal;
                     source = 'option_matcher';
-                    conf = 0.86;
+                    conf = 0.88;
+                }
+            }
+
+            if (matchedVal === null && questionKind === 'FACTUAL_PROFILE' && isRadioOrSelect && optTexts.length > 0) {
+                const syn = validateCandidate(this.matchSemanticSynonym(cleanLabel, enrichedField, usedValues));
+                if (syn !== null && matchesOptionExact(syn)) {
+                    matchedVal = syn;
+                    source = 'local_semantic_map';
+                    conf = 0.88;
                 }
             }
 
@@ -3414,11 +3631,13 @@ STRICT RULES:
                             }
                         }
 
-                        // Failed validation / low confidence / null / UNKNOWN -> safe ask_user or skip
+                        const isRadioMeta = (node.role === 'radiogroup' || node.type === 'radio' || node.fieldKind === 'radio_group' || node.fieldKind === 'yes_no');
+                        // Failed validation / low confidence / null / UNKNOWN -> non-blocking skip on radio groups, ask_user only for required non-radio inputs
                         actionByRef.set(refId, {
                             ref: refId,
                             uid: node.uid,
-                            action: node.required ? 'ask_user' : 'skip',
+                            action: (!isRadioMeta && node.required) ? 'ask_user' : 'skip',
+                            reason: 'no_profile_evidence',
                             intent: act.intent || meta.intent,
                             value: null,
                             confidence: 0,
@@ -3457,10 +3676,12 @@ STRICT RULES:
                 }
             }
 
+            const isRadioNode = (node.role === 'radiogroup' || node.type === 'radio' || node.fieldKind === 'radio_group' || node.fieldKind === 'yes_no');
             actionByRef.set(node.refId, {
                 ref: node.refId,
                 uid: node.uid,
-                action: node.required ? 'ask_user' : 'skip',
+                action: (!isRadioNode && node.required) ? 'ask_user' : 'skip',
+                reason: 'no_profile_evidence',
                 intent,
                 value: null,
                 confidence: 0,

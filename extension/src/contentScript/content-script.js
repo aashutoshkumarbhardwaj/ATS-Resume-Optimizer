@@ -4,8 +4,26 @@
  */
 
 (function() {
-if (window.resumeFixerScriptInjected) return;
+const __csBridge = (typeof window !== 'undefined' && window.jobOrbitBridge) ? window.jobOrbitBridge : null;
+const __currentGenId = (__csBridge && __csBridge.generationId) || `cs_${Date.now().toString(36)}`;
+const __isSameLiveInjection = Boolean(
+    window.resumeFixerScriptInjected &&
+    window.__resumeFixerGenerationId === __currentGenId &&
+    (function () { try { return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id); } catch (e) { return false; } })()
+);
+if (__isSameLiveInjection) return;
+
+// Notify any orphaned/previous content script instance to clean up listeners, observers, and overlays
+if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    try {
+        window.dispatchEvent(new CustomEvent('ats-agent-orphan-teardown', {
+            detail: { generationId: __currentGenId, reason: 'content_script_reinject' }
+        }));
+    } catch (e) {}
+}
+
 window.resumeFixerScriptInjected = true;
+window.__resumeFixerGenerationId = __currentGenId;
 
 console.log('Resume Fixer content script loaded');
 
@@ -77,9 +95,10 @@ let messageQueue = [];
 let isReconnecting = false;
 
 function isExtensionContextValid() {
+    if (__csBridge && __csBridge.isTornDown) return false;
     try {
-        void chrome.runtime.id;
-        return true;
+        if (typeof chrome === 'undefined' || !chrome.runtime) return false;
+        return Boolean(chrome.runtime.id);
     } catch (error) {
         return false;
     }
@@ -87,33 +106,31 @@ function isExtensionContextValid() {
 
 // Connection keep-alive - prevents service worker from being terminated
 function startKeepAliveInterval() {
-    let consecutiveFailures = 0;
-    
     // DON'T start pinging if context is already invalid
     if (!isExtensionContextValid()) {
-        console.warn('[Content] ⚠️ Extension context invalid at startup, keep-alive disabled');
         return;
     }
-    
-    setInterval(() => {
-        // Silently skip if context invalid - don't spam logs
+
+    const intervalId = setInterval(() => {
         if (!isExtensionContextValid()) {
-            consecutiveFailures++;
+            try { clearInterval(intervalId); } catch (e) {}
+            if (__csBridge && !__csBridge.isTornDown) {
+                __csBridge.showReconnectToast('Extension updated — reconnecting...');
+                __csBridge.teardown('context_invalidated');
+            }
             return;
         }
-        
-        consecutiveFailures = 0;
-        
-        try {
-            chrome.runtime.sendMessage({ type: 'PING', silent: true }, (response) => {
-                if (chrome.runtime.lastError) {
-                    // Silently ignore - don't spam console
-                }
-            });
-        } catch (e) {
-            // Silently ignore
+        if (__csBridge) {
+            __csBridge.safeSendMessage({ type: 'PING', silent: true });
+            return;
         }
+        try {
+            chrome.runtime.sendMessage({ type: 'PING', silent: true }, () => {
+                void chrome.runtime?.lastError;
+            });
+        } catch (e) {}
     }, 30000);
+    if (__csBridge) __csBridge.registerInterval(intervalId);
 }
 
 // Attempt to reconnect when context becomes invalid
@@ -163,56 +180,28 @@ async function reconnectToExtension() {
 }
 
 function safeSendMessage(message, callback) {
-    // Check context validity
-    if (!isExtensionContextValid()) {
-        console.warn('[Content] ⚠️ Extension context invalid, attempting reconnection...');
-        isContextValid = false;
-        
-        // Queue the message for retry
-        messageQueue.push({ message, callback });
-        
-        // Try to reconnect
-        reconnectToExtension().then((reconnected) => {
-            if (!reconnected && callback) {
-                callback({ error: 'Extension context invalidated and reconnection failed' });
-            }
-        });
-        return;
+    if (__csBridge) {
+        return __csBridge.safeSendMessage(message, callback);
     }
-    
+    if (!isExtensionContextValid()) {
+        isContextValid = false;
+        if (callback) callback({ success: false, contextInvalidated: true, error: 'Extension context invalidated' });
+        return false;
+    }
     try {
         chrome.runtime.sendMessage(message, (response) => {
-            // Check context again in callback
             if (!isExtensionContextValid()) {
-                console.warn('[Content] ⚠️ Context invalidated in callback, queuing for retry');
-                messageQueue.push({ message, callback });
-                if (!isReconnecting) {
-                    reconnectToExtension();
-                }
+                if (callback) callback({ success: false, contextInvalidated: true, error: 'Extension context invalidated' });
                 return;
             }
-            
             if (chrome.runtime.lastError) {
-                console.warn('[Content] Message error:', chrome.runtime.lastError.message);
-                
-                // Handle specific errors
-                if (chrome.runtime.lastError.message.includes('context')) {
-                    isContextValid = false;
-                    messageQueue.push({ message, callback });
-                    if (!isReconnecting) {
-                        reconnectToExtension();
-                    }
-                } else if (callback) {
-                    callback({ error: chrome.runtime.lastError.message });
-                }
+                if (callback) callback({ success: false, error: chrome.runtime.lastError.message });
                 return;
             }
-            
             if (callback) callback(response);
         });
     } catch (error) {
-        console.error('[Content] Error sending message:', error.message);
-        if (callback) callback({ error: error.message });
+        if (callback) callback({ success: false, error: error.message });
     }
 }
 
@@ -223,15 +212,33 @@ startKeepAliveInterval();
 console.log('[Content] 📡 Setting up message listener...');
 
 // Listen for messages from the background script or popup
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    console.log('[Content] 📬 Message received. Type:', request.type, 'Sender:', sender.id ? 'Extension' : 'Content');
-    
+const __csRuntimeMessageHandler = (request, sender, sendResponse) => {
+    if ((__csBridge && __csBridge.isTornDown) || window.__resumeFixerGenerationId !== __currentGenId) {
+        return false;
+    }
+    if (!request || typeof request !== 'object') return false;
+
     // Validate context at start of listener
     if (!isExtensionContextValid()) {
-        console.warn('[Content] ⚠️ Extension context invalidated in message listener');
-        sendResponse({ error: 'Extension context invalidated' });
-        return;
+        try { sendResponse({ success: false, contextInvalidated: true, error: 'Extension context invalidated' }); } catch (e) {}
+        return false;
     }
+
+    if (request.type === 'PING') {
+        const hasForms = Boolean(
+            typeof document !== 'undefined' &&
+            document.querySelector?.('input:not([type="hidden"]), textarea, select, [role="textbox"], [role="combobox"], [role="radiogroup"], [role="radio"], [role="checkbox"], fieldset')
+        );
+        sendResponse({
+            success: true,
+            pong: true,
+            frame: (typeof window !== 'undefined' && window.self === window.top) ? 'top' : 'iframe',
+            hasForms
+        });
+        return false;
+    }
+
+    console.log('[Content] 📬 Message received. Type:', request.type, 'Sender:', sender.id ? 'Extension' : 'Content');
     
     if (request.type === 'EXTRACT_RESUME') {
         try {
@@ -347,9 +354,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
         return true;
     } else if (request.type === 'RUN_AUTONOMOUS_AGENT' || request.action === 'RUN_AUTONOMOUS_AGENT') {
+        if (request.excludeTopFrame && window.self === window.top) return false;
         // If in an iframe, do not run or respond unless this frame contains interactive form fields
-        if (window !== window.top) {
-            const hasInputs = document.querySelector('input:not([type="hidden"]), textarea, select, [role="textbox"], [role="combobox"]');
+        if (window.self !== window.top) {
+            const hasInputs = document.querySelector('input:not([type="hidden"]), textarea, select, [role="textbox"], [role="combobox"], [role="radiogroup"], [role="radio"], [role="checkbox"], fieldset');
             if (!hasInputs) return false;
         }
         console.log('[Content] 🤖 Launching Autonomous Agent via message trigger...');
@@ -565,8 +573,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
         return true;
     } else if (request.type === 'PERFORM_AUTOFILL') {
-        if (window !== window.top) {
-            const hasInputs = document.querySelector('input:not([type="hidden"]), textarea, select, [role="textbox"], [role="combobox"]');
+        if (request.excludeTopFrame && window.self === window.top) return false;
+        if (window.self !== window.top) {
+            const hasInputs = document.querySelector('input:not([type="hidden"]), textarea, select, [role="textbox"], [role="combobox"], [role="radiogroup"], [role="radio"], [role="checkbox"], fieldset');
             if (!hasInputs) return false;
         }
         try {
@@ -845,7 +854,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         sendResponse({ error: 'Unknown message type: ' + request.type });
         return false;
     }
-});
+};
+try { chrome.runtime?.onMessage?.addListener?.(__csRuntimeMessageHandler); } catch (e) {}
+if (__csBridge) {
+    __csBridge.registerCleanup(() => {
+        try { chrome.runtime?.onMessage?.removeListener?.(__csRuntimeMessageHandler); } catch (e) {}
+    });
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Smart Q&A: Question Detection + Field Filling
