@@ -12,6 +12,11 @@
             this.speedScale = typeof options.speedScale === 'number' && options.speedScale > 0 ? options.speedScale : 1;
             this.nextBreakThreshold = this.pickRandomInt(5, 7);
             this.lastBreakAppliedCount = 0;
+            this.executionGate = options.executionGate || null;
+        }
+
+        setExecutionGate(gate) {
+            this.executionGate = gate || null;
         }
 
         pickRandomInt(min, max) {
@@ -41,10 +46,13 @@
         /**
          * Abortable sleep that immediately cancels its timer if signal fires.
          */
-        abortableSleep(ms, signal = null) {
+        async abortableSleep(ms, signal = null) {
             const effectiveMs = Math.max(0, Math.round(ms * this.speedScale));
             if (signal?.aborted) {
-                return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+                throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+            }
+            if (this.executionGate && typeof this.executionGate.interruptibleSleep === 'function') {
+                return await this.executionGate.interruptibleSleep(effectiveMs, { signal });
             }
             if (effectiveMs === 0) {
                 return Promise.resolve();

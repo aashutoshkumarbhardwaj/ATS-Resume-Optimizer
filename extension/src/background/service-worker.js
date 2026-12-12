@@ -128,6 +128,7 @@ const SW_CONTENT_SCRIPT_FILES = [
     'src/contentScript/IntelligentFormFiller.js',
     'src/contentScript/floatingButtonManager.js',
     'src/contentScript/autofillOrchestrator.js',
+    'src/contentScript/agent/ExecutionGateController.js',
     'src/contentScript/virtualCursor/VirtualCursorStyles.js',
     'src/contentScript/virtualCursor/VirtualCursorEngine.js',
     'src/contentScript/agent/FreeLLMClient.js',
@@ -179,11 +180,14 @@ async function reinjectAllOpenTabs() {
                 chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }, (res) => resolve(Array.isArray(res) ? res : []));
             } catch (e) { resolve([]); }
         });
+        // Prioritize active tab immediately; stagger non-discarded background tabs cleanly to avoid startup hang
+        const sorted = [...tabs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
         let injectedCount = 0;
-        for (const tab of tabs) {
-            if (!tab?.id || !isInjectableWebUrl(tab.url)) continue;
+        for (const tab of sorted) {
+            if (!tab?.id || tab.discarded || !isInjectableWebUrl(tab.url)) continue;
             const ok = await injectContentScriptsIntoTab(tab.id);
             if (ok) injectedCount++;
+            await new Promise((r) => setTimeout(r, tab.active ? 0 : 80));
         }
         return injectedCount;
     } catch (e) {
@@ -1535,6 +1539,54 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 detached = true;
             }
         })();
+        return true;
+    }
+
+    if (
+        request.type === 'PAUSE_AGENT' ||
+        request.type === 'RESUME_AGENT' ||
+        request.type === 'CONTINUE_SKIP_AGENT' ||
+        request.type === 'CONTINUE_AGENT' ||
+        request.type === 'STOP_AGENT' ||
+        request.type === 'AGENT_SESSION_STOP'
+    ) {
+        const canonicalStatus = (request.type === 'PAUSE_AGENT')
+            ? 'PAUSED'
+            : ((request.type === 'STOP_AGENT' || request.type === 'AGENT_SESSION_STOP') ? 'STOPPED' : 'RUNNING');
+        const nextStateName = canonicalStatus === 'PAUSED'
+            ? 'PAUSED_MANUAL'
+            : (canonicalStatus === 'STOPPED' ? 'STOPPED' : 'RUNNING');
+        const sessionSnapshot = {
+            status: canonicalStatus,
+            state: nextStateName,
+            isRunning: canonicalStatus === 'RUNNING' || canonicalStatus === 'PAUSED',
+            isPaused: canonicalStatus === 'PAUSED',
+            updatedAt: Date.now()
+        };
+        try {
+            if (chrome.storage?.session?.set) {
+                chrome.storage.session.set({ jobOrbitAgentState: sessionSnapshot }).catch?.(() => {});
+            }
+        } catch (e) {}
+
+        const explicitTabId = request.tabId || sender?.tab?.id;
+        const dispatchToTab = (tabId) => {
+            if (!tabId) return sendResponse({ success: false, error: 'Missing active tabId' });
+            chrome.tabs.sendMessage(tabId, { type: request.type, value: request.value }, (resp) => {
+                void chrome.runtime?.lastError;
+                sendResponse({ success: true, tabId, state: sessionSnapshot, response: resp || null });
+            });
+        };
+
+        if (explicitTabId) {
+            dispatchToTab(explicitTabId);
+        } else if (chrome.tabs?.query) {
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                dispatchToTab(tabs?.[0]?.id);
+            });
+        } else {
+            sendResponse({ success: true, state: sessionSnapshot });
+        }
         return true;
     }
 

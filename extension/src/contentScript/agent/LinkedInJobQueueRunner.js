@@ -30,8 +30,17 @@
                 (typeof window !== 'undefined' && window.HumanBehaviorSimulator) ||
                 (typeof HumanBehaviorSimulator !== 'undefined' ? HumanBehaviorSimulator : null) ||
                 (typeof require === 'function' ? require('./HumanBehaviorSimulator.js') : null);
+            const GatePkg = options.ExecutionGateController
+                ? { ExecutionGateController: options.ExecutionGateController }
+                : ((typeof window !== 'undefined' && window.ExecutionGateController)
+                    ? { ExecutionGateController: window.ExecutionGateController }
+                    : (typeof require === 'function' ? (() => { try { return require('./ExecutionGateController.js'); } catch (e) { return {}; } })() : {}));
 
-            this.simulator = options.simulator || (SimClass ? new SimClass({ speedScale: options.speedScale ?? 1 }) : null);
+            this.executionGate = options.executionGate || (GatePkg.ExecutionGateController?.getShared ? GatePkg.ExecutionGateController.getShared() : null);
+            this.simulator = options.simulator || (SimClass ? new SimClass({ speedScale: options.speedScale ?? 1, executionGate: this.executionGate }) : null);
+            if (this.simulator && typeof this.simulator.setExecutionGate === 'function' && this.executionGate) {
+                this.simulator.setExecutionGate(this.executionGate);
+            }
             this.orchestrator = options.orchestrator || null;
             this.easyApplyAgent = options.easyApplyAgent || null;
             this.onStatusChange = typeof options.onStatusChange === 'function' ? options.onStatusChange : null;
@@ -295,10 +304,16 @@
         }
 
         async waitIfPaused(signal = null) {
+            if (this.executionGate && typeof this.executionGate.checkpoint === 'function') {
+                await this.executionGate.checkpoint();
+            }
             while (this.isPaused && !this.isStopped && !signal?.aborted) {
                 await new Promise((resolve) => {
                     this._pauseWaiters.push(resolve);
                 });
+            }
+            if (this.executionGate && typeof this.executionGate.checkpoint === 'function') {
+                await this.executionGate.checkpoint();
             }
             if (this.isStopped || signal?.aborted) {
                 throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -308,12 +323,18 @@
         pause(reason = 'Paused by user') {
             if (this.state === 'stopped' || this.state === 'completed') return;
             this.isPaused = true;
+            if (this.executionGate && typeof this.executionGate.pause === 'function') {
+                this.executionGate.pause(reason);
+            }
             this.emitStatus('paused', reason);
         }
 
         resume() {
-            if (!this.isPaused) return;
+            if (!this.isPaused && !(this.executionGate && this.executionGate.status === 'PAUSED')) return;
             this.isPaused = false;
+            if (this.executionGate && typeof this.executionGate.resume === 'function') {
+                this.executionGate.resume('queue_resume');
+            }
             const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
             waiters.forEach(fn => { try { fn(); } catch (e) {} });
             const max = Number(this.settings.maxApplicationsPerSession) || 15;
@@ -325,6 +346,9 @@
             this.isPaused = false;
             if (this.abortController && !this.abortController.signal.aborted) {
                 try { this.abortController.abort(); } catch (e) {}
+            }
+            if (this.executionGate && typeof this.executionGate.stop === 'function') {
+                this.executionGate.stop('queue_stopped');
             }
             const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
             waiters.forEach(fn => { try { fn(); } catch (e) {} });
@@ -348,6 +372,12 @@
             }
             this.orchestrator.isRunning = true;
             this.orchestrator.behaviorSimulator = this.simulator;
+            if (this.executionGate) {
+                this.orchestrator.executionGate = this.executionGate;
+                if (this.orchestrator.cursor && typeof this.orchestrator.cursor.bindExecutionGate === 'function') {
+                    this.orchestrator.cursor.bindExecutionGate(this.executionGate);
+                }
+            }
 
             if (this.orchestrator.brain) {
                 if (!this.orchestrator.brain.isInitialized && typeof this.orchestrator.brain.init === 'function') {
@@ -423,6 +453,9 @@
             this.sessionSeenJobIds.clear();
 
             const maxApps = Math.max(1, Number(this.settings.maxApplicationsPerSession) || 15);
+            if (this.executionGate && typeof this.executionGate.start === 'function') {
+                this.executionGate.start('LinkedIn Auto-Apply Queue started');
+            }
             await this.prepareAgentContext();
 
             this.emitStatus('running', `Queue: 0/${maxApps} applied • Scanning jobs...`);
@@ -561,7 +594,7 @@
                     failed: this.failedCount
                 };
             } catch (err) {
-                if (err?.name === 'AbortError' || this.isStopped) {
+                if (err?.name === 'AbortError' || err?.name === 'AgentStoppedError' || err?.isAgentStopped || this.isStopped) {
                     return {
                         status: 'stopped',
                         applied: this.appliedCount,

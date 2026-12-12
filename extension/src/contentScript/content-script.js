@@ -423,12 +423,12 @@ const __csRuntimeMessageHandler = (request, sender, sendResponse) => {
         if (instance && typeof instance.resume === 'function') instance.resume(request.value);
         sendResponse({ success: true, state: instance?.state || 'IDLE' });
         return true;
-    } else if (request.type === 'CONTINUE_AGENT' || request.type === 'SKIP_AGENT_FIELD') {
+    } else if (request.type === 'CONTINUE_AGENT' || request.type === 'CONTINUE_SKIP_AGENT' || request.type === 'SKIP_AGENT_FIELD') {
         const instance = window.__autonomousAgentOrchestratorInstance;
         if (instance && typeof instance.continueOrSkip === 'function') instance.continueOrSkip();
         sendResponse({ success: true, state: instance?.state || 'IDLE' });
         return true;
-    } else if (request.type === 'AGENT_SESSION_STOP') {
+    } else if (request.type === 'AGENT_SESSION_STOP' || request.type === 'STOP_AGENT') {
         console.log('[Content] ⏹ Received AGENT_SESSION_STOP signal...');
         if (window.__linkedInJobQueueRunnerInstance) {
             try { window.__linkedInJobQueueRunnerInstance.stop(); } catch (e) {}
@@ -459,11 +459,18 @@ const __csRuntimeMessageHandler = (request, sender, sendResponse) => {
                     return;
                 }
 
-                const BrainClass = (typeof window !== 'undefined' && window.PersonalAgentBrain) || (typeof PersonalAgentBrain !== 'undefined' ? PersonalAgentBrain : null);
-                const brain = BrainClass ? new BrainClass() : null;
-                if (brain) {
-                    await brain.init();
-                    if (request.profile) brain.profile = Object.assign({}, brain.profile, request.profile);
+                const cachedOrchBrain = window.__autonomousAgentOrchestratorInstance?.brain || window.__previewBrainCache || null;
+                let brain = cachedOrchBrain;
+                if (!brain) {
+                    const BrainClass = (typeof window !== 'undefined' && window.PersonalAgentBrain) || (typeof PersonalAgentBrain !== 'undefined' ? PersonalAgentBrain : null);
+                    brain = BrainClass ? new BrainClass() : null;
+                    if (brain) {
+                        await brain.init();
+                        window.__previewBrainCache = brain;
+                    }
+                }
+                if (brain && request.profile) {
+                    brain.profile = Object.assign({}, brain.profile, request.profile);
                 }
 
                 // Detect current page Job Title and Company for targeted candidate answers
@@ -495,6 +502,7 @@ const __csRuntimeMessageHandler = (request, sender, sendResponse) => {
                     jobTitle: pageTitle
                 };
 
+                // Keep PREVIEW_ACTION_PLAN strictly local & fast (no live network LLM requests while opening panel)
                 const plan = [];
                 for (const node of snapshot) {
                     let predictedValue = null;
@@ -506,16 +514,8 @@ const __csRuntimeMessageHandler = (request, sender, sendResponse) => {
                                 id: node.id, 
                                 element: node.element, 
                                 options: node.options 
-                            }, planContext);
+                            }, { ...planContext, strictInstantOnly: true });
                             predictedValue = res ? res.value : null;
-
-                            // If not in profile and field is a question, generate high-caliber candidate answer
-                            if (!predictedValue && (node.type === 'textarea' || (node.label && (node.label.includes('?') || /why|experience|describe|tell|about|salary|notice|sponsor|authoriz|github|linkedin|portfolio|project|cover.*letter|additional|role|position|challenge|achievement|strength|weakness|qualification|hear\s*about/i.test(node.label))))) {
-                                const genRes = await brain.generateCandidateAnswer(node, node.label, planContext);
-                                if (genRes && genRes.value) {
-                                    predictedValue = genRes.value;
-                                }
-                            }
                         } catch (e) {}
                     }
                     plan.push({
@@ -2617,7 +2617,7 @@ function injectJobDetectionIndicator(experienceText = null) {
 
         indicator.style.transition = 'none';
         indicator.style.cursor = 'grabbing';
-        document.body.style.userSelect = 'none';
+        indicator.style.userSelect = 'none';
 
         window.addEventListener('mousemove', onMouseMove);
         window.addEventListener('mouseup', onMouseUp);
@@ -2653,7 +2653,7 @@ function injectJobDetectionIndicator(experienceText = null) {
         isDragging = false;
         indicator.style.cursor = 'pointer';
         indicator.style.transition = 'box-shadow 0.2s ease, border-color 0.2s ease, opacity 0.15s ease, transform 0.15s ease';
-        document.body.style.userSelect = '';
+        indicator.style.userSelect = '';
         window.removeEventListener('mousemove', onMouseMove);
         window.removeEventListener('mouseup', onMouseUp);
 

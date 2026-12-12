@@ -24,15 +24,30 @@ class AutonomousAgentOrchestrator {
         const ExecutorPkg = (typeof window !== 'undefined' && window.UniversalActionExecutor)
             ? { UniversalActionExecutor: window.UniversalActionExecutor }
             : (typeof require === 'function' ? (() => { try { return require('../UniversalActionExecutor.js'); } catch (e) { return {}; } })() : {});
+        const GatePkg = (typeof window !== 'undefined' && window.ExecutionGateController)
+            ? { ExecutionGateController: window.ExecutionGateController, AgentStoppedError: window.AgentStoppedError }
+            : (typeof require === 'function' ? (() => { try { return require('./ExecutionGateController.js'); } catch (e) { return {}; } })() : {});
 
+        this.executionGate = GatePkg?.ExecutionGateController ? GatePkg.ExecutionGateController.getShared() : null;
+        if (this.executionGate && this.executionGate.status === 'STOPPED') {
+            const curInst = typeof window !== 'undefined' ? window.__autonomousAgentOrchestratorInstance : null;
+            if (!curInst || (!curInst.isRunning && !curInst.isPaused)) {
+                this.executionGate.reset('new_orchestrator_init');
+            }
+        }
+        this._AgentStoppedError = GatePkg?.AgentStoppedError || null;
+        this._syncingGate = false;
         this.cursor = CursorClass ? (typeof CursorClass.getInstance === 'function' ? CursorClass.getInstance() : new CursorClass()) : null;
+        if (this.cursor && this.executionGate && typeof this.cursor.bindExecutionGate === 'function') {
+            this.cursor.bindExecutionGate(this.executionGate);
+        }
         this.brain = BrainClass ? new BrainClass() : null;
         this.automation = AutomationClass ? new AutomationClass() : null;
         this.aue = AUEClass ? new AUEClass() : null;
         this.scanner = ScannerPkg?.UniversalFormScanner ? new ScannerPkg.UniversalFormScanner() : null;
         this.snapshotEngine = SnapshotPkg?.AccessibilitySnapshotEngine ? new SnapshotPkg.AccessibilitySnapshotEngine() : null;
         this.actionExecutor = ExecutorPkg?.UniversalActionExecutor
-            ? new ExecutorPkg.UniversalActionExecutor({ orchestrator: this, snapshotEngine: this.snapshotEngine, brain: this.brain, cursor: this.cursor })
+            ? new ExecutorPkg.UniversalActionExecutor({ orchestrator: this, snapshotEngine: this.snapshotEngine, brain: this.brain, cursor: this.cursor, executionGate: this.executionGate })
             : null;
         this._validateFieldValue = ScannerPkg?.validateFieldValue || null;
         this.isRunning = false;
@@ -56,6 +71,27 @@ class AutonomousAgentOrchestrator {
         this._externalAskResolver = null;
         this.state = 'IDLE'; // 'IDLE' | 'RUNNING' | 'PAUSED_MANUAL' | 'PAUSED_WAITING_FOR_USER' | 'PAUSED_NEEDS_ATTENTION' | 'COMPLETED' | 'STOPPED'
         this.stats = { filled: 0, skipped: 0, failed: 0, total: 0 };
+
+        if (this.executionGate && typeof this.executionGate.subscribe === 'function') {
+            this._gateUnsubscribe = this.executionGate.subscribe((evt) => {
+                if (this._syncingGate || !evt) return;
+                if (evt.status === 'PAUSED' && !evt.waitingForUser && this.isRunning && this.state === 'RUNNING') {
+                    this.isPaused = true;
+                    this.state = 'PAUSED_MANUAL';
+                } else if (evt.status === 'RUNNING' && this.isPaused) {
+                    this.isPaused = false;
+                    if (this.state === 'PAUSED_MANUAL') this.state = 'RUNNING';
+                    const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
+                    waiters.forEach(fn => { try { fn(); } catch (e) {} });
+                } else if (evt.status === 'STOPPED' && (this.isRunning || this.isPaused)) {
+                    this.isRunning = false;
+                    this.isPaused = false;
+                    this.state = 'STOPPED';
+                    const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
+                    waiters.forEach(fn => { try { fn(); } catch (e) {} });
+                }
+            });
+        }
     }
 
     _beginFillPass() {
@@ -81,6 +117,7 @@ class AutonomousAgentOrchestrator {
 
         this._reverseSyncHandler = (event) => {
             if (!event || event.isTrusted !== true) return;
+            if (this.executionGate && (this.executionGate.status === 'PAUSED' || this.executionGate.status === 'STOPPED')) return;
             if (this.isExecutingFill || (typeof window !== 'undefined' && window.__jobOrbitIsExecutingFill)) return;
 
             const el = event.target;
@@ -171,6 +208,7 @@ class AutonomousAgentOrchestrator {
         this._anchorDoc = doc;
 
         this._onAnchorFocusIn = (e) => {
+            if (this.executionGate && this.executionGate.status === 'STOPPED') return;
             if (this.isExecutingFill || (typeof window !== 'undefined' && window.__jobOrbitIsExecutingFill)) return;
             const ctrl = this._resolveAnchorControl(e?.target);
             if (ctrl) {
@@ -180,6 +218,7 @@ class AutonomousAgentOrchestrator {
         };
         this._onAnchorPointerDown = (e) => {
             if (e && e.isTrusted === false) return;
+            if (this.executionGate && this.executionGate.status === 'STOPPED') return;
             if (this.isExecutingFill || (typeof window !== 'undefined' && window.__jobOrbitIsExecutingFill)) return;
             const ctrl = this._resolveAnchorControl(e?.target);
             if (ctrl) {
@@ -219,6 +258,20 @@ class AutonomousAgentOrchestrator {
         this.state = newState;
         this.isPaused = (newState === 'PAUSED_MANUAL' || newState === 'PAUSED_WAITING_FOR_USER' || newState === 'PAUSED_NEEDS_ATTENTION');
         const canonicalStatus = this._toCanonicalStatus(newState);
+        if (this.executionGate && typeof this.executionGate.setStatus === 'function') {
+            const gateStatus = (canonicalStatus === 'COMPLETED' || canonicalStatus === 'IDLE' || newState === 'PAUSED_NEEDS_ATTENTION')
+                ? 'IDLE'
+                : canonicalStatus;
+            this._syncingGate = true;
+            try {
+                this.executionGate.setStatus(gateStatus, {
+                    waitingForUser: newState === 'PAUSED_WAITING_FOR_USER',
+                    reason: statusText || ''
+                });
+            } finally {
+                this._syncingGate = false;
+            }
+        }
         console.log(`[AgentOrchestrator] 🔄 State -> ${newState}${statusText ? ` (${statusText})` : ''}`);
         if (statusText && this.cursor && typeof this.cursor.setStatus === 'function') {
             const cursorState = (newState === 'PAUSED_WAITING_FOR_USER' || newState === 'AWAITING_INPUT' || newState === 'PAUSED_NEEDS_ATTENTION')
@@ -276,10 +329,16 @@ class AutonomousAgentOrchestrator {
      * Interruptible Pause Gate — halted immediately whenever user clicks Pause
      */
     async checkPauseGate() {
+        if (this.executionGate && typeof this.executionGate.checkpoint === 'function') {
+            await this.executionGate.checkpoint();
+        }
         while (this.isRunning && (this.state === 'PAUSED_MANUAL' || (this.isPaused && this.state !== 'PAUSED_WAITING_FOR_USER'))) {
             await new Promise((resolve) => {
                 this._pauseWaiters.push(resolve);
             });
+            if (this.executionGate && typeof this.executionGate.checkpoint === 'function') {
+                await this.executionGate.checkpoint();
+            }
         }
     }
 
@@ -1132,6 +1191,15 @@ class AutonomousAgentOrchestrator {
             throw new Error('VirtualCursorEngine is not available. Please reload the webpage.');
         }
 
+        if (this.executionGate) {
+            if (typeof this.cursor.bindExecutionGate === 'function') {
+                this.cursor.bindExecutionGate(this.executionGate);
+            }
+            if (typeof this.executionGate.start === 'function') {
+                this.executionGate.start(options.resumeSession ? 'Resuming agent...' : 'Initializing Agent...');
+            }
+        }
+
         this.isRunning = true;
         this.isPaused = false;
         this._lastStartOptions = { ...options };
@@ -1833,9 +1901,13 @@ class AutonomousAgentOrchestrator {
 
             return { status: 'COMPLETED', stats: this.stats };
         } catch (error) {
+            if (error?.isAgentStopped || error?.name === 'AgentStoppedError' || this.state === 'STOPPED') {
+                console.log('[AgentOrchestrator] ⏹ Execution halted cleanly via ExecutionGateController.');
+                return { status: 'STOPPED', stats: this.stats };
+            }
             console.error('[AgentOrchestrator] ❌ Execution error:', error);
             this.cursor.setStatus(`Error: ${error.message}`, '❌', 'error');
-            await this.cursor.sleep(3000);
+            try { await this.cursor.sleep(3000); } catch (_) {}
             return { status: 'ERROR', error: error.message, stats: this.stats };
         } finally {
             if (this._needsAttentionHalt) {
@@ -2686,7 +2758,9 @@ class AutonomousAgentOrchestrator {
         const questionLabel = String(field.questionLabel || field.label || element?.getAttribute?.('aria-label') || element?.name || 'Choice').trim();
         const isRequiredField = Boolean(options.isRequiredField ?? field.required);
         const sleepMs = async (ms) => {
-            if (this.cursor && typeof this.cursor.sleep === 'function') {
+            if (this.executionGate && (this.isRunning || this.executionGate.status === 'RUNNING' || this.executionGate.status === 'PAUSED') && typeof this.executionGate.interruptibleSleep === 'function') {
+                await this.executionGate.interruptibleSleep(ms);
+            } else if (this.cursor && typeof this.cursor.sleep === 'function') {
                 await this.cursor.sleep(ms);
             } else {
                 await new Promise(r => setTimeout(r, ms));
@@ -3781,7 +3855,9 @@ class AutonomousAgentOrchestrator {
         }
 
         const sleepMs = async (ms) => {
-            if (this.cursor && typeof this.cursor.sleep === 'function') {
+            if (this.executionGate && (this.isRunning || this.executionGate.status === 'RUNNING' || this.executionGate.status === 'PAUSED') && typeof this.executionGate.interruptibleSleep === 'function') {
+                await this.executionGate.interruptibleSleep(ms);
+            } else if (this.cursor && typeof this.cursor.sleep === 'function') {
                 await this.cursor.sleep(ms);
             } else {
                 await new Promise(r => setTimeout(r, ms));

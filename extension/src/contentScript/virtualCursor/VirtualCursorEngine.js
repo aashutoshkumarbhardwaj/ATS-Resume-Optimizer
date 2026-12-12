@@ -23,7 +23,10 @@ class VirtualCursorEngine {
         this.dialogueContainer = null;
         this.hostEl = null;
         this.lastHighlightedElement = null;
+        this._highlightedStyleBackup = null;
         this.activeAskController = null;
+        this.executionGate = options.executionGate || null;
+        this._gateUnsubscribe = null;
 
         // State
         const iw = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 1280;
@@ -33,6 +36,10 @@ class VirtualCursorEngine {
         this.isMounted = false;
         this.isAborted = false;
         this.currentSpeed = options.speed || 'normal'; // 'slow' | 'normal' | 'fast'
+
+        if (!this.executionGate && g && g.ExecutionGateController && typeof g.ExecutionGateController.getShared === 'function') {
+            this.executionGate = g.ExecutionGateController.getShared();
+        }
 
         if (!options?.forceNew && g) {
             g.__atsVirtualCursorSingleton = this;
@@ -109,6 +116,7 @@ class VirtualCursorEngine {
         try {
             host.setAttribute?.('data-agent-virtual-cursor', 'true');
             host.setAttribute?.('popover', 'manual');
+            if (host.style) host.style.pointerEvents = 'none';
         } catch (e) {}
         this.hostEl = host;
         this.shadowRoot = host.attachShadow({ mode: 'open' });
@@ -121,9 +129,10 @@ class VirtualCursorEngine {
         // Inject HTML (Keep #dialogue-container outside .virtual-cursor so transform never traps fixed popups!)
         this.container = document.createElement('div');
         this.container.className = 'virtual-cursor-container';
+        if (this.container.style) this.container.style.pointerEvents = 'none';
         this.container.innerHTML = `
             <!-- Spotlight box around active element -->
-            <div class="target-spotlight" id="target-spotlight"></div>
+            <div class="target-spotlight" id="target-spotlight" data-agent-highlight-box="true"></div>
 
             <!-- Visual cursor element -->
             <div class="virtual-cursor" id="virtual-cursor" data-state="moving">
@@ -167,6 +176,12 @@ class VirtualCursorEngine {
         this.hudIconEl = this.shadowRoot.getElementById('hud-icon');
         this.hudStopBtn = this.shadowRoot.getElementById('hud-stop-btn');
         this.spotlightEl = this.shadowRoot.getElementById('target-spotlight');
+        if (this.spotlightEl) {
+            try {
+                this.spotlightEl.setAttribute?.('data-agent-highlight-box', 'true');
+                if (this.spotlightEl.style) this.spotlightEl.style.pointerEvents = 'none';
+            } catch (e) {}
+        }
 
         if (this.hudStopBtn && typeof this.hudStopBtn.addEventListener === 'function') {
             this.hudStopBtn.addEventListener('click', (e) => {
@@ -181,6 +196,46 @@ class VirtualCursorEngine {
         this.updateCursorPosition(this.currentX, this.currentY);
         this.isMounted = true;
         this.isAborted = false;
+
+        // Subscribe to ExecutionGateController so cursor & spotlight hide whenever paused/idle/stopped
+        const gateToBind = this.executionGate || ((typeof window !== 'undefined' && window.ExecutionGateController?.getShared) ? window.ExecutionGateController.getShared() : null);
+        if (gateToBind) {
+            this.bindExecutionGate(gateToBind);
+        } else {
+            this.setGateVisibility('IDLE', false);
+        }
+    }
+
+    bindExecutionGate(gate) {
+        if (!gate) return;
+        if (this._gateUnsubscribe) {
+            try { this._gateUnsubscribe(); } catch (e) {}
+            this._gateUnsubscribe = null;
+        }
+        this.executionGate = gate;
+        if (typeof gate.subscribe === 'function') {
+            this._gateUnsubscribe = gate.subscribe((evt) => {
+                this.setGateVisibility(evt?.status || gate.status, Boolean(evt?.waitingForUser));
+            });
+        }
+        this.setGateVisibility(gate.status, Boolean(gate.waitingForUser));
+    }
+
+    setGateVisibility(status, waitingForUser = false) {
+        const shouldHideCursor = status === 'PAUSED' || status === 'IDLE' || status === 'STOPPED' || waitingForUser;
+        if (this.cursorEl) {
+            try {
+                this.cursorEl.setAttribute?.('data-hidden', shouldHideCursor ? 'true' : 'false');
+                if (this.cursorEl.style) {
+                    this.cursorEl.style.display = shouldHideCursor ? 'none' : '';
+                    this.cursorEl.style.opacity = shouldHideCursor ? '0' : '1';
+                    this.cursorEl.style.pointerEvents = 'none';
+                }
+            } catch (e) {}
+        }
+        if (shouldHideCursor) {
+            this.clearHighlight();
+        }
     }
 
     /**
@@ -233,6 +288,7 @@ class VirtualCursorEngine {
     }
 
     scrollIfNeeded(el) {
+        if (this.executionGate && (this.executionGate.status === 'PAUSED' || this.executionGate.status === 'STOPPED')) return false;
         if (!el || typeof el.getBoundingClientRect !== 'function') return false;
         const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
         const topMargin = 80;
@@ -255,6 +311,7 @@ class VirtualCursorEngine {
      * (avoiding sticky top headers [0..80px] and floating bottom bars [vh-100..vh]).
      */
     async ensureElementInView(target) {
+        if (this.executionGate && (this.executionGate.status === 'PAUSED' || this.executionGate.status === 'STOPPED')) return;
         if (!target || typeof target.getBoundingClientRect !== 'function') return;
 
         const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
@@ -324,7 +381,11 @@ class VirtualCursorEngine {
      * to a target element or coordinates, with safe-zone scroll & elementFromPoint hit-test.
      */
     async moveTo(target, options = {}) {
+        if (this.executionGate && typeof this.executionGate.checkpoint === 'function') {
+            await this.executionGate.checkpoint();
+        }
         if (!this.isMounted) this.mount();
+        this.setGateVisibility('RUNNING', false);
 
         let targetX = 0;
         let targetY = 0;
@@ -446,9 +507,15 @@ class VirtualCursorEngine {
      */
     highlightElement(element) {
         if (!element) return;
+        if (this.executionGate && (this.executionGate.status === 'PAUSED' || this.executionGate.status === 'STOPPED' || this.executionGate.status === 'IDLE' || this.executionGate.waitingForUser)) {
+            return;
+        }
         this.lastHighlightedElement = element;
         if (!this.spotlightEl || typeof element.getBoundingClientRect !== 'function') return;
         const rect = element.getBoundingClientRect();
+        this.spotlightEl.style.display = 'block';
+        this.spotlightEl.style.opacity = '1';
+        this.spotlightEl.style.pointerEvents = 'none';
         this.spotlightEl.style.left = `${rect.left - 3}px`;
         this.spotlightEl.style.top = `${rect.top - 3}px`;
         this.spotlightEl.style.width = `${rect.width + 6}px`;
@@ -461,7 +528,34 @@ class VirtualCursorEngine {
      */
     clearHighlight() {
         if (this.spotlightEl) {
-            this.spotlightEl.classList.remove('active');
+            this.spotlightEl.classList?.remove?.('active');
+            if (this.spotlightEl.style) {
+                this.spotlightEl.style.display = 'none';
+                this.spotlightEl.style.opacity = '0';
+                this.spotlightEl.style.pointerEvents = 'none';
+            }
+        }
+        if (this._highlightedStyleBackup && this._highlightedStyleBackup.el) {
+            const { el, outline, boxShadow } = this._highlightedStyleBackup;
+            try {
+                if (el.style) {
+                    el.style.outline = outline;
+                    el.style.boxShadow = boxShadow;
+                }
+                el.removeAttribute?.('data-agent-focus-ring');
+            } catch (e) {}
+            this._highlightedStyleBackup = null;
+        }
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            try {
+                document.querySelectorAll('[data-agent-focus-ring]').forEach((node) => {
+                    node.removeAttribute?.('data-agent-focus-ring');
+                    if (node.style) {
+                        node.style.outline = '';
+                        node.style.boxShadow = '';
+                    }
+                });
+            } catch (e) {}
         }
     }
 
@@ -627,25 +721,31 @@ class VirtualCursorEngine {
             try {
                 if (typeof targetEl.scrollIntoView === 'function') {
                     targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-                    await this.sleep(160);
+                    await new Promise(r => setTimeout(r, 160));
                 }
-                this.highlightElement(targetEl);
                 if (targetEl.style) {
                     prevOutline = targetEl.style.outline || '';
                     prevBoxShadow = targetEl.style.boxShadow || '';
+                    targetEl.setAttribute?.('data-agent-focus-ring', 'true');
                     targetEl.style.outline = '2.5px solid #d97757';
                     targetEl.style.boxShadow = '0 0 0 4px rgba(217, 119, 87, 0.25)';
+                    this._highlightedStyleBackup = { el: targetEl, outline: prevOutline, boxShadow: prevBoxShadow };
                 }
             } catch (e) {}
         }
+
+        // Hide moving virtual cursor and highlight square while waiting for user input
+        this.setGateVisibility('PAUSED', true);
 
         const restoreTargetHighlight = () => {
             if (targetEl && targetEl.style) {
                 try {
                     targetEl.style.outline = prevOutline;
                     targetEl.style.boxShadow = prevBoxShadow;
+                    targetEl.removeAttribute?.('data-agent-focus-ring');
                 } catch (e) {}
             }
+            this._highlightedStyleBackup = null;
         };
 
         return new Promise((resolve) => {
@@ -897,6 +997,9 @@ class VirtualCursorEngine {
     }
 
     sleep(ms) {
+        if (this.executionGate && (this.executionGate.status === 'RUNNING' || this.executionGate.status === 'PAUSED') && typeof this.executionGate.interruptibleSleep === 'function') {
+            return this.executionGate.interruptibleSleep(ms);
+        }
         return new Promise(r => setTimeout(r, ms));
     }
 

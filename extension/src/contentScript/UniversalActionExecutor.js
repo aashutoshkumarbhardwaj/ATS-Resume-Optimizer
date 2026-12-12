@@ -23,6 +23,10 @@
             this.snapshotEngine = deps.snapshotEngine || null;
             this.brain = deps.brain || deps.orchestrator?.brain || null;
             this.cursor = deps.cursor || deps.orchestrator?.cursor || null;
+            const GatePkg = (typeof window !== 'undefined' && window.ExecutionGateController)
+                ? window.ExecutionGateController
+                : (typeof require === 'function' ? (() => { try { return require('./agent/ExecutionGateController.js').ExecutionGateController; } catch (e) { return null; } })() : null);
+            this.executionGate = deps.executionGate || deps.orchestrator?.executionGate || (GatePkg?.getShared ? GatePkg.getShared() : null);
             this._validateFieldValue = getValidator();
         }
 
@@ -31,6 +35,7 @@
             if (deps.snapshotEngine) this.snapshotEngine = deps.snapshotEngine;
             if (deps.brain) this.brain = deps.brain;
             if (deps.cursor) this.cursor = deps.cursor;
+            if (deps.executionGate) this.executionGate = deps.executionGate;
         }
 
         async isEnhancedCompatibilityEnabled(context = {}) {
@@ -204,9 +209,14 @@
 
             if (isOptionSelected()) return true;
 
-            const sleepMs = (ms) => (this.cursor && typeof this.cursor.sleep === 'function')
-                ? this.cursor.sleep(ms)
-                : new Promise(r => setTimeout(r, ms));
+            const sleepMs = (ms) => {
+                if (this.executionGate && (this.orchestrator?.isRunning || this.executionGate.status === 'RUNNING' || this.executionGate.status === 'PAUSED') && typeof this.executionGate.interruptibleSleep === 'function') {
+                    return this.executionGate.interruptibleSleep(ms);
+                }
+                return (this.cursor && typeof this.cursor.sleep === 'function')
+                    ? this.cursor.sleep(ms)
+                    : new Promise(r => setTimeout(r, ms));
+            };
 
             // Scroll option container into view ONLY if outside comfortable viewport bounds
             const scrollEl = clickTargetEl || ariaRadioEl || inputEl;
@@ -451,6 +461,9 @@
                 return { success: true, ref: refId, skipped: true, action: 'skip', uid: descriptor?.uid };
             }
 
+            if (this.executionGate && (this.orchestrator?.isRunning || this.executionGate.status === 'RUNNING' || this.executionGate.status === 'PAUSED') && typeof this.executionGate.checkpoint === 'function') {
+                await this.executionGate.checkpoint();
+            }
             if (this.orchestrator && typeof this.orchestrator.waitIfPaused === 'function') {
                 await this.orchestrator.waitIfPaused();
             }

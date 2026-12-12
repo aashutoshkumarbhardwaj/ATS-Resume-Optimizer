@@ -154,6 +154,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (targetPane) targetPane.classList.add('active');
 
             if (targetId === 'tab-agent') scanPagePerception();
+            if (targetId === 'tab-resume') ensureResumeToolsLoaded();
             if (targetId === 'tab-answers') renderAnswersList();
             if (targetId === 'tab-profile') loadCandidateProfile();
             if (targetId === 'tab-kanban') loadKanbanData();
@@ -206,6 +207,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'src/contentScript/IntelligentFormFiller.js',
         'src/contentScript/floatingButtonManager.js',
         'src/contentScript/autofillOrchestrator.js',
+        'src/contentScript/agent/ExecutionGateController.js',
         'src/contentScript/virtualCursor/VirtualCursorStyles.js',
         'src/contentScript/virtualCursor/VirtualCursorEngine.js',
         'src/contentScript/agent/FreeLLMClient.js',
@@ -247,19 +249,69 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    function sendMessageSafe(tabId, message, options = null) {
+    // ──────────────────────────────────────────────────────────────────────────
+    // LAZY SCRIPT LOADER (Defers 2.8MB PDF/DOCX/Parser scripts until needed)
+    // ──────────────────────────────────────────────────────────────────────────
+    const _lazyScriptCache = new Map();
+    function loadScriptOnce(src) {
+        if (_lazyScriptCache.has(src)) return _lazyScriptCache.get(src);
+        const p = new Promise((resolve) => {
+            if (typeof document === 'undefined') return resolve(false);
+            const s = document.createElement('script');
+            s.src = src;
+            s.async = true;
+            s.onload = () => resolve(true);
+            s.onerror = () => resolve(false);
+            (document.head || document.documentElement || document.body).appendChild(s);
+        });
+        _lazyScriptCache.set(src, p);
+        return p;
+    }
+
+    async function ensureResumeToolsLoaded() {
+        await Promise.all([
+            loadScriptOnce('../utils/ResumeParserClient.js'),
+            loadScriptOnce('../contentScript/agent/JobIntelligenceEngine.js')
+        ]);
+    }
+
+    async function ensurePdfToolsLoaded() {
+        await loadScriptOnce('../utils/pdf.js');
+        await loadScriptOnce('../utils/pdf.worker.js');
+    }
+
+    async function ensureDocxToolsLoaded() {
+        await loadScriptOnce('../utils/mammoth.browser.min.js');
+    }
+
+    function sendMessageSafe(tabId, message, options = null, timeoutMs = 0) {
         return new Promise((resolve) => {
+            let settled = false;
+            const timer = timeoutMs > 0
+                ? setTimeout(() => { if (!settled) { settled = true; resolve({ __error: 'Timeout' }); } }, timeoutMs)
+                : null;
             const cb = (res) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
                 if (chrome.runtime.lastError) {
                     resolve({ __error: chrome.runtime.lastError.message });
                 } else {
                     resolve(res);
                 }
             };
-            if (options) {
-                chrome.tabs.sendMessage(tabId, message, options, cb);
-            } else {
-                chrome.tabs.sendMessage(tabId, message, cb);
+            try {
+                if (options) {
+                    chrome.tabs.sendMessage(tabId, message, options, cb);
+                } else {
+                    chrome.tabs.sendMessage(tabId, message, cb);
+                }
+            } catch (err) {
+                if (!settled) {
+                    settled = true;
+                    if (timer) clearTimeout(timer);
+                    resolve({ __error: err?.message || 'Send failed' });
+                }
             }
         });
     }
@@ -284,58 +336,78 @@ document.addEventListener('DOMContentLoaded', async () => {
         return ensureContentScriptsInjected(tabId);
     }
 
-    async function scanPagePerception() {
-        const tab = await getActiveTab();
-        if (!tab || !tab.id) return;
+    let _scanInFlight = null;
+    let _lastScanAt = 0;
 
-        appendLog('Perceiving active ATS page structure...');
-        
-        const applyPerception = (response) => {
-            if (!response || response.__error || !response.success || (response.totalFields === 0 && response.platform === 'Generic')) {
-                return false;
+    async function scanPagePerception(opts = {}) {
+        const manual = Boolean(opts && opts.manual);
+        const now = Date.now();
+        if (!manual && _scanInFlight) return _scanInFlight;
+        if (!manual && now - _lastScanAt < 450) return;
+
+        const runScan = async () => {
+            const tab = await getActiveTab();
+            if (!tab || !tab.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+                platformBadge.textContent = 'Ready';
+                detectedPlatformText.textContent = 'Web Page';
+                detectedFieldsCount.textContent = '0';
+                renderPlan([]);
+                return;
             }
-            platformBadge.textContent = response.platform;
-            detectedPlatformText.textContent = response.platform;
-            detectedFieldsCount.textContent = response.totalFields || 0;
+            _lastScanAt = Date.now();
 
-            const hasCaptcha = response.plan && response.plan.some(p => p.isCaptcha);
-            if (hasCaptcha) {
-                captchaWarningBanner.classList.remove('hidden');
-            } else {
-                captchaWarningBanner.classList.add('hidden');
+            appendLog('Perceiving active ATS page structure...');
+
+            const applyPerception = (response) => {
+                if (!response || response.__error || !response.success || (response.totalFields === 0 && response.platform === 'Generic')) {
+                    return false;
+                }
+                platformBadge.textContent = response.platform;
+                detectedPlatformText.textContent = response.platform;
+                detectedFieldsCount.textContent = response.totalFields || 0;
+
+                const hasCaptcha = response.plan && response.plan.some(p => p.isCaptcha);
+                if (hasCaptcha) {
+                    captchaWarningBanner.classList.remove('hidden');
+                } else {
+                    captchaWarningBanner.classList.add('hidden');
+                }
+
+                appendLog(`Perception: ${response.totalFields} inputs on ${response.platform}.`, 'success');
+                renderPlan(response.plan);
+                return true;
+            };
+
+            try {
+                let topRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, { frameId: 0 }, 500);
+                if (applyPerception(topRes)) return;
+
+                let anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, null, 500);
+                if (applyPerception(anyRes)) return;
+
+                // Only trigger heavy 36-script all_frames injection on manual rescan/refresh (never block panel startup!)
+                if (manual && (topRes?.__error || anyRes?.__error)) {
+                    appendLog('Re-connecting extension to active tab...', 'info');
+                    const injected = await ensureContentScriptsInjected(tab.id);
+                    if (injected) {
+                        topRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, { frameId: 0 }, 600);
+                        if (applyPerception(topRes)) return;
+                        anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, null, 600);
+                        if (applyPerception(anyRes)) return;
+                    }
+                }
+
+                platformBadge.textContent = 'Ready';
+                detectedPlatformText.textContent = 'Generic Web';
+                detectedFieldsCount.textContent = '0';
+                renderPlan([]);
+            } catch (e) {
+                console.warn('[Claude SidePanel] Scan error:', e);
             }
-
-            appendLog(`Perception: ${response.totalFields} inputs on ${response.platform}.`, 'success');
-            renderPlan(response.plan);
-            return true;
         };
 
-        try {
-            let topRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, { frameId: 0 });
-            if (applyPerception(topRes)) return;
-
-            let anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile });
-            if (applyPerception(anyRes)) return;
-
-            // If content script was disconnected (e.g. tab open before extension reload), auto-inject and retry!
-            if (topRes?.__error || anyRes?.__error) {
-                appendLog('Re-connecting extension to active tab...', 'info');
-                const injected = await ensureContentScriptsInjected(tab.id);
-                if (injected) {
-                    topRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, { frameId: 0 });
-                    if (applyPerception(topRes)) return;
-                    anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile });
-                    if (applyPerception(anyRes)) return;
-                }
-            }
-
-            platformBadge.textContent = 'Ready';
-            detectedPlatformText.textContent = 'Generic Web';
-            detectedFieldsCount.textContent = '0';
-            renderPlan([]);
-        } catch (e) {
-            console.warn('[Claude SidePanel] Scan error:', e);
-        }
+        _scanInFlight = runScan().finally(() => { _scanInFlight = null; });
+        return _scanInFlight;
     }
 
     function renderPlan(plan) {
@@ -640,53 +712,51 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    const dispatchControlSignal = async (type) => {
+        const tab = await getActiveTab();
+        if (!tab || !tab.id) return;
+        chrome.runtime.sendMessage({ type, tabId: tab.id }, (resp) => {
+            if (chrome.runtime?.lastError || !resp?.success) {
+                chrome.tabs.sendMessage(tab.id, { type }, () => { void chrome.runtime?.lastError; });
+            }
+        });
+    };
+
     if (btnPauseAgent) {
         btnPauseAgent.addEventListener('click', async () => {
-            const tab = await getActiveTab();
-            if (!tab || !tab.id) return;
-            chrome.tabs.sendMessage(tab.id, { type: 'PAUSE_AGENT' }, () => {
-                updateProgressUI({ isRunning: true, isPaused: true, state: 'PAUSED_MANUAL', desc: 'Paused by user' });
-                appendLog('⏸ Agent paused.', 'info');
-            });
+            await dispatchControlSignal('PAUSE_AGENT');
+            updateProgressUI({ isRunning: true, isPaused: true, state: 'PAUSED_MANUAL', desc: 'Paused by user' });
+            appendLog('⏸ Agent paused.', 'info');
         });
     }
 
     if (btnResumeAgent) {
         btnResumeAgent.addEventListener('click', async () => {
-            const tab = await getActiveTab();
-            if (!tab || !tab.id) return;
-            chrome.tabs.sendMessage(tab.id, { type: 'RESUME_AGENT' }, () => {
-                updateProgressUI({ isRunning: true, isPaused: false, state: 'RUNNING', desc: 'Resuming agent...' });
-                appendLog('▶ Agent resumed.', 'info');
-            });
+            await dispatchControlSignal('RESUME_AGENT');
+            updateProgressUI({ isRunning: true, isPaused: false, state: 'RUNNING', desc: 'Resuming agent...' });
+            appendLog('▶ Agent resumed.', 'info');
         });
     }
 
     if (btnContinueAgent) {
         btnContinueAgent.addEventListener('click', async () => {
-            const tab = await getActiveTab();
-            if (!tab || !tab.id) return;
-            chrome.tabs.sendMessage(tab.id, { type: 'CONTINUE_AGENT' }, () => {
-                updateProgressUI({ isRunning: true, isPaused: false, state: 'RUNNING', desc: 'Skipped field, continuing...' });
-                appendLog('⏭ Skipped current question and continuing.', 'info');
-            });
+            await dispatchControlSignal('CONTINUE_SKIP_AGENT');
+            updateProgressUI({ isRunning: true, isPaused: false, state: 'RUNNING', desc: 'Skipped field, continuing...' });
+            appendLog('⏭ Skipped current question and continuing.', 'info');
         });
     }
 
     btnStopAgent.addEventListener('click', async () => {
-        const tab = await getActiveTab();
-        if (!tab || !tab.id) return;
-        chrome.tabs.sendMessage(tab.id, { type: 'AGENT_SESSION_STOP' }, () => {
-            appendLog('Agent stop signal dispatched.', 'warn');
-            isAgentRunning = false;
-            agentStatusBadge.textContent = 'Idle';
-            agentStatusBadge.className = 'badge-pill status-idle';
-            btnRunAutonomousAgent.disabled = false;
-        });
+        await dispatchControlSignal('STOP_AGENT');
+        appendLog('Agent stop signal dispatched.', 'warn');
+        isAgentRunning = false;
+        agentStatusBadge.textContent = 'Idle';
+        agentStatusBadge.className = 'badge-pill status-idle';
+        btnRunAutonomousAgent.disabled = false;
     });
 
-    btnRescanPage.addEventListener('click', scanPagePerception);
-    btnRefreshPlan.addEventListener('click', scanPagePerception);
+    btnRescanPage.addEventListener('click', () => scanPagePerception({ manual: true }));
+    btnRefreshPlan.addEventListener('click', () => scanPagePerception({ manual: true }));
 
     // ──────────────────────────────────────────────────────────────────────────
     // 2. RESUME & ATS MATCH OPTIMIZER
@@ -897,6 +967,7 @@ document.addEventListener('DOMContentLoaded', async () => {
      * Fully extracts visible text AND embedded link annotations (LinkedIn, GitHub, Portfolio, etc.).
      */
     async function extractTextFromPdfArrayBuffer(arrayBuffer) {
+        await ensurePdfToolsLoaded();
         const extractedUrls = new Set();
 
         // 0. Binary scan for PDF Link Annotations (/URI (...)) & byte streams
@@ -1020,6 +1091,7 @@ document.addEventListener('DOMContentLoaded', async () => {
      * Extracts text AND embedded hyperlinks (<a href="...">).
      */
     async function extractTextFromDocxArrayBuffer(arrayBuffer) {
+        await ensureDocxToolsLoaded();
         let text = '';
         const extractedUrls = new Set();
         try {
@@ -1191,6 +1263,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             appendLog('Please upload or paste a valid resume first.', 'warn');
             return;
         }
+        await ensureResumeToolsLoaded();
 
         appendLog('⚡ Parsing resume text with 100% precision...', 'info');
 
@@ -1303,6 +1376,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnAnalyzeResume.disabled = true;
 
         try {
+            await ensureResumeToolsLoaded();
             const resp = await fetch(`${CONFIG.API_BASE_URL}/analysis/analyze`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -2079,7 +2153,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 6. SETTINGS & CLOUD SYNC
     // ──────────────────────────────────────────────────────────────────────────
     async function loadSettings() {
-        const data = await chrome.storage.local.get(['jobOrbitSession', 'geminiApiKey', 'groqApiKey', 'llmProvider', 'enhancedCompatibilityMode']);
+        const data = await chrome.storage.local.get([
+            'jobOrbitSession', 'cfWorkerUrl', 'cf_worker_url', 'cfApiToken', 'cf_api_token',
+            'geminiApiKey', 'groqApiKey', 'llmProvider', 'enhancedCompatibilityMode', 'qa_cache', 'ai_memory'
+        ]);
         if (data.jobOrbitSession && data.jobOrbitSession.token) {
             joborbitSyncStatusBadge.textContent = 'Connected';
             joborbitSyncStatusBadge.className = 'badge-pill status-running';
@@ -2382,11 +2459,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // ──────────────────────────────────────────────────────────────────────────
-    // INITIALIZATION
+    // INITIALIZATION (Parallel local hydration + non-blocking deferred tab scan)
     // ──────────────────────────────────────────────────────────────────────────
-    await loadCandidateProfile();
+    await Promise.all([
+        loadCandidateProfile(),
+        loadAnswersData(),
+        loadSettings()
+    ]);
     setupProfileAutoSave();
-    await loadAnswersData();
-    await loadSettings();
-    await scanPagePerception();
+    requestAnimationFrame(() => setTimeout(() => { scanPagePerception(); }, 20));
 });

@@ -299,6 +299,7 @@ window.UnifiedAutofillButton = class {
             container.id = this.buttonId;
             try {
                 if (typeof container.setAttribute === 'function') container.setAttribute('popover', 'manual');
+                if (container.style) container.style.pointerEvents = 'none';
             } catch (e) {}
             
             // Create shadow DOM for style isolation
@@ -321,6 +322,7 @@ window.UnifiedAutofillButton = class {
                     padding: 0 !important;
                     border: none !important;
                     background: transparent !important;
+                    pointer-events: none !important;
                     overflow: visible !important;
                     z-index: 2147483647 !important;
                     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -344,6 +346,7 @@ window.UnifiedAutofillButton = class {
                     border-radius: 999px;
                     border: 1px solid #E5E2DC;
                     box-shadow: 0 10px 28px rgba(31, 30, 29, 0.14), 0 2px 6px rgba(31, 30, 29, 0.06);
+                    pointer-events: auto;
                     transition: box-shadow 0.2s ease, opacity 0.2s ease;
                 }
 
@@ -573,6 +576,7 @@ window.UnifiedAutofillButton = class {
                     backdrop-filter: blur(10px);
                     border: 1px solid #E5E2DC;
                     border-radius: 999px;
+                    pointer-events: auto;
                     box-shadow: 0 8px 22px rgba(31, 30, 29, 0.14);
                     cursor: pointer;
                     color: #1F1E1D;
@@ -691,6 +695,8 @@ window.UnifiedAutofillButton = class {
             if (typeof MutationObserver !== 'undefined') {
                 let rePromoteTimer = null;
                 const obs = new MutationObserver((mutations) => {
+                    const gate = typeof window !== 'undefined' ? window.ExecutionGateController?.getShared?.() : null;
+                    if (gate && (gate.status === 'PAUSED' || gate.status === 'STOPPED')) return;
                     const hasDialog = mutations.some((m) =>
                         Array.from(m.addedNodes || []).some((n) =>
                             n && n.nodeType === 1 && (
@@ -828,9 +834,8 @@ window.UnifiedAutofillButton = class {
                     if (orch) {
                         if (pausedNow) orch.resume?.();
                         else orch.pause?.();
-                    } else {
-                        this._safeSendRuntime({ type: pausedNow ? 'RESUME_AGENT' : 'PAUSE_AGENT' });
                     }
+                    this._safeSendRuntime({ type: pausedNow ? 'RESUME_AGENT' : 'PAUSE_AGENT' });
                 });
             }
             if (agentContinueBtn) {
@@ -841,9 +846,8 @@ window.UnifiedAutofillButton = class {
                         || this.activeOrchestrator;
                     if (orch && typeof orch.continueOrSkip === 'function') {
                         orch.continueOrSkip();
-                    } else {
-                        this._safeSendRuntime({ type: 'CONTINUE_AGENT' });
                     }
+                    this._safeSendRuntime({ type: 'CONTINUE_SKIP_AGENT' });
                 });
             }
             if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

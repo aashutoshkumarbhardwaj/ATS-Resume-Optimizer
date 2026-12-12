@@ -61,6 +61,7 @@
         "src/contentScript/IntelligentFormFiller.js",
         "src/contentScript/floatingButtonManager.js",
         "src/contentScript/autofillOrchestrator.js",
+        "src/contentScript/agent/ExecutionGateController.js",
         "src/contentScript/virtualCursor/VirtualCursorStyles.js",
         "src/contentScript/virtualCursor/VirtualCursorEngine.js",
         "src/contentScript/agent/FreeLLMClient.js",
@@ -89,7 +90,7 @@
       "all_frames": true,
       "match_about_blank": true,
       "match_origin_as_fallback": true,
-      "run_at": "document_start"
+      "run_at": "document_idle"
     }
   ],
   "icons": {

@@ -16,6 +16,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         this.unfollowCompany = true;
         this.autoSubmit = true;
         this.behaviorSimulator = orchestrator?.behaviorSimulator || null;
+        this.executionGate = orchestrator?.executionGate || (typeof window !== 'undefined' ? window.ExecutionGateController?.getShared?.() : null) || null;
         this.abortSignal = null;
     }
 
@@ -30,7 +31,13 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         if (this.abortSignal?.aborted) {
             throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
         }
+        if (this.executionGate && typeof this.executionGate.checkpoint === 'function') {
+            await this.executionGate.checkpoint();
+        }
         const ms = Math.floor(minMs + Math.random() * Math.max(0, maxMs - minMs));
+        if (this.executionGate && typeof this.executionGate.interruptibleSleep === 'function') {
+            return this.executionGate.interruptibleSleep(ms, { signal: this.abortSignal });
+        }
         if (this.behaviorSimulator && typeof this.behaviorSimulator.abortableSleep === 'function') {
             return this.behaviorSimulator.abortableSleep(ms, this.abortSignal);
         }
@@ -623,6 +630,7 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
         // 1. Radio Groups & Custom ARIA / LinkedIn SDUI Radiogroups (Yes/No, Screening, Demographic Questions)
         const radioGroups = Array.from(modal.querySelectorAll('fieldset[data-test-form-builder-radio-button-form-component], fieldset, [role="radiogroup"], .yes-no-group, .fb-dash-form-element[data-test-form-builder-radios]'));
         for (const group of radioGroups) {
+            if (this.executionGate && typeof this.executionGate.checkpoint === 'function') await this.executionGate.checkpoint();
             if (typeof orch.waitIfPaused === 'function') await orch.waitIfPaused();
             if (!orch.isRunning) return;
             const radios = Array.from(group.querySelectorAll('input[type="radio"], [role="radio"], [data-test-text-selectable-option], .artdeco-pill, .radio-card, .yes-no-group button'));

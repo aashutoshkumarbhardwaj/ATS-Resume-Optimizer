@@ -924,15 +924,8 @@
         </footer>
     </div>
 
-    <script src="../utils/pdf.js"></script>
-    <script src="../utils/pdf.worker.js"></script>
-    <script src="../utils/mammoth.browser.min.js"></script>
-    <script src="../utils/ResumeParserClient.js"></script>
-    <script src="../contentScript/agent/JobIntelligenceEngine.js"></script>
-    <script src="../contentScript/agent/ResumeIntelligenceEngine.js"></script>
-    <script src="../contentScript/agent/UniversalFormScanner.js"></script>
-    <script src="../contentScript/AccessibilitySnapshotEngine.js"></script>
-    <script src="../contentScript/UniversalActionExecutor.js"></script>
-    <script src="sidepanel.js"></script>
+    <!-- Lightweight boot: heavy PDF/DOCX/Parser scripts are lazy-loaded on demand when opening Resume or uploading a file -->
+    <script src="../contentScript/agent/UniversalFormScanner.js" defer></script>
+    <script src="sidepanel.js" defer></script>
 </body>
 </html>

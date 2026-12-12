@@ -95,6 +95,12 @@ const VirtualCursorStyles = `
 .virtual-cursor[data-state="asking"] .cursor-fill { fill: #d97757; }
 .virtual-cursor[data-state="asking"] .cursor-halo { background: radial-gradient(circle, rgba(217, 119, 87, 0.6) 0%, transparent 70%); }
 
+.virtual-cursor[data-hidden="true"] {
+    display: none !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
 /* Click Ripple effect */
 .click-ripple {
     position: absolute;
@@ -190,11 +196,12 @@ const VirtualCursorStyles = `
 
 /* Target Spotlight / Focus Box */
 .target-spotlight {
+    display: none;
     position: absolute;
     border: 2px solid rgba(217, 119, 87, 0.85);
     background: rgba(217, 119, 87, 0.06);
     border-radius: 8px;
-    pointer-events: none;
+    pointer-events: none !important;
     transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
     box-shadow: 0 0 12px rgba(217, 119, 87, 0.25);
     opacity: 0;
@@ -202,6 +209,7 @@ const VirtualCursorStyles = `
 }
 
 .target-spotlight.active {
+    display: block;
     opacity: 1;
 }
 
