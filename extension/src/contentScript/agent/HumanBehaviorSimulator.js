@@ -136,7 +136,7 @@
             try {
                 element.scrollIntoView(options);
             } catch (e) {
-                try { element.scrollIntoView(); } catch (_) {}
+                try { element.scrollIntoView(); } catch (_) { }
             }
         }
 
@@ -153,7 +153,7 @@
                 } else if ('scrollTop' in container) {
                     container.scrollTop = delta;
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
 
         /**
@@ -167,7 +167,7 @@
 
             this.smoothScrollIntoView(element, { behavior: 'smooth', block: 'center' });
             if (cursor && typeof cursor.moveTo === 'function') {
-                try { await cursor.moveTo(element); } catch (e) {}
+                try { await cursor.moveTo(element); } catch (e) { }
             }
 
             const rect = typeof element.getBoundingClientRect === 'function'
@@ -185,7 +185,7 @@
                     if (typeof MouseEvent !== 'undefined') {
                         element.dispatchEvent?.(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY }));
                     }
-                } catch (e) {}
+                } catch (e) { }
             };
 
             const dispatchMouse = (type) => {
@@ -195,7 +195,7 @@
                     } else if (typeof Event !== 'undefined') {
                         element.dispatchEvent?.(new Event(type, { bubbles: true, cancelable: true }));
                     }
-                } catch (e) {}
+                } catch (e) { }
             };
 
             dispatchPointer('pointerover');
@@ -250,7 +250,7 @@
                         return { safe: false, reason: 'Paused: Security/Rate Limit Detected' };
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
 
             return { safe: true, reason: null };
         }

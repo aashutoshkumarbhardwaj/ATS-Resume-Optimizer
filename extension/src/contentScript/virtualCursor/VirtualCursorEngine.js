@@ -46,13 +46,13 @@ class VirtualCursorEngine {
         }
         if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
             this._onOrphanTeardown = () => {
-                try { this.isAborted = true; } catch (e) {}
-                try { this.unmount?.(); } catch (e) {}
+                try { this.isAborted = true; } catch (e) { }
+                try { this.unmount?.(); } catch (e) { }
                 try {
                     if (g && g.__atsVirtualCursorSingleton === this) {
                         g.__atsVirtualCursorSingleton = null;
                     }
-                } catch (e) {}
+                } catch (e) { }
             };
             window.addEventListener('ats-agent-orphan-teardown', this._onOrphanTeardown);
         }
@@ -73,7 +73,7 @@ class VirtualCursorEngine {
             try {
                 const nodes = Array.from(root.querySelectorAll('[data-agent-virtual-cursor], #ats-agent-ghost-overlay') || []);
                 nodes.forEach((n) => {
-                    try { n.remove?.(); } catch (e) {}
+                    try { n.remove?.(); } catch (e) { }
                 });
                 const all = Array.from(root.querySelectorAll('*') || []);
                 for (const el of all) {
@@ -81,13 +81,13 @@ class VirtualCursorEngine {
                         removeMatches(el.shadowRoot);
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
         };
         removeMatches(document);
         try {
             const staleById = document.getElementById?.('ats-agent-ghost-overlay');
             if (staleById) staleById.remove?.();
-        } catch (e) {}
+        } catch (e) { }
     }
 
     /**
@@ -117,7 +117,7 @@ class VirtualCursorEngine {
             host.setAttribute?.('data-agent-virtual-cursor', 'true');
             host.setAttribute?.('popover', 'manual');
             if (host.style) host.style.pointerEvents = 'none';
-        } catch (e) {}
+        } catch (e) { }
         this.hostEl = host;
         this.shadowRoot = host.attachShadow({ mode: 'open' });
 
@@ -180,7 +180,7 @@ class VirtualCursorEngine {
             try {
                 this.spotlightEl.setAttribute?.('data-agent-highlight-box', 'true');
                 if (this.spotlightEl.style) this.spotlightEl.style.pointerEvents = 'none';
-            } catch (e) {}
+            } catch (e) { }
         }
 
         if (this.hudStopBtn && typeof this.hudStopBtn.addEventListener === 'function') {
@@ -209,7 +209,7 @@ class VirtualCursorEngine {
     bindExecutionGate(gate) {
         if (!gate) return;
         if (this._gateUnsubscribe) {
-            try { this._gateUnsubscribe(); } catch (e) {}
+            try { this._gateUnsubscribe(); } catch (e) { }
             this._gateUnsubscribe = null;
         }
         this.executionGate = gate;
@@ -231,7 +231,7 @@ class VirtualCursorEngine {
                     this.cursorEl.style.opacity = shouldHideCursor ? '0' : '1';
                     this.cursorEl.style.pointerEvents = 'none';
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
         if (shouldHideCursor) {
             this.clearHighlight();
@@ -260,7 +260,7 @@ class VirtualCursorEngine {
                 if (document.documentElement && host.parentElement === document.documentElement) {
                     document.documentElement.appendChild(host);
                 }
-            } catch (e2) {}
+            } catch (e2) { }
         }
     }
 
@@ -301,7 +301,7 @@ class VirtualCursorEngine {
             try {
                 el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
                 return true;
-            } catch (e) {}
+            } catch (e) { }
         }
         return false;
     }
@@ -470,14 +470,14 @@ class VirtualCursorEngine {
                 // Cubic Bezier interpolation: (1-t)^3*P0 + 3*(1-t)^2*t*P1 + 3*(1-t)*t^2*P2 + t^3*P3
                 const omt = 1 - easeT;
                 const curX = omt * omt * omt * startX +
-                             3 * omt * omt * easeT * p1x +
-                             3 * omt * easeT * easeT * p2x +
-                             easeT * easeT * easeT * targetX;
+                    3 * omt * omt * easeT * p1x +
+                    3 * omt * easeT * easeT * p2x +
+                    easeT * easeT * easeT * targetX;
 
                 const curY = omt * omt * omt * startY +
-                             3 * omt * omt * easeT * p1y +
-                             3 * omt * easeT * easeT * p2y +
-                             easeT * easeT * easeT * targetY;
+                    3 * omt * omt * easeT * p1y +
+                    3 * omt * easeT * easeT * p2y +
+                    easeT * easeT * easeT * targetY;
 
                 this.updateCursorPosition(curX, curY);
 
@@ -543,7 +543,7 @@ class VirtualCursorEngine {
                     el.style.boxShadow = boxShadow;
                 }
                 el.removeAttribute?.('data-agent-focus-ring');
-            } catch (e) {}
+            } catch (e) { }
             this._highlightedStyleBackup = null;
         }
         if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
@@ -555,7 +555,7 @@ class VirtualCursorEngine {
                         node.style.boxShadow = '';
                     }
                 });
-            } catch (e) {}
+            } catch (e) { }
         }
     }
 
@@ -659,7 +659,7 @@ class VirtualCursorEngine {
             const ctx = this.initAudio();
             if (!ctx) return;
             if (ctx.state === 'suspended') {
-                ctx.resume().catch(() => {});
+                ctx.resume().catch(() => { });
             }
 
             const now = ctx.currentTime;
@@ -731,7 +731,7 @@ class VirtualCursorEngine {
                     targetEl.style.boxShadow = '0 0 0 4px rgba(217, 119, 87, 0.25)';
                     this._highlightedStyleBackup = { el: targetEl, outline: prevOutline, boxShadow: prevBoxShadow };
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
 
         // Hide moving virtual cursor and highlight square while waiting for user input
@@ -743,7 +743,7 @@ class VirtualCursorEngine {
                     targetEl.style.outline = prevOutline;
                     targetEl.style.boxShadow = prevBoxShadow;
                     targetEl.removeAttribute?.('data-agent-focus-ring');
-                } catch (e) {}
+                } catch (e) { }
             }
             this._highlightedStyleBackup = null;
         };
@@ -816,10 +816,10 @@ class VirtualCursorEngine {
                 chipsHtml = `
                     <div class="agent-dialogue-chips">
                         ${options.map(opt => {
-                            const val = typeof opt === 'string' ? opt : (opt.value || opt.label || '');
-                            const lbl = typeof opt === 'string' ? opt : (opt.label || opt.value || '');
-                            return `<button type="button" class="agent-dialogue-chip" data-val="${escapeHtml(val)}">${escapeHtml(lbl)}</button>`;
-                        }).join('')}
+                    const val = typeof opt === 'string' ? opt : (opt.value || opt.label || '');
+                    const lbl = typeof opt === 'string' ? opt : (opt.label || opt.value || '');
+                    return `<button type="button" class="agent-dialogue-chip" data-val="${escapeHtml(val)}">${escapeHtml(lbl)}</button>`;
+                }).join('')}
                     </div>
                 `;
             }
@@ -853,7 +853,7 @@ class VirtualCursorEngine {
                     this.activeAskController = null;
                 }
                 restoreTargetHighlight();
-                try { card.remove?.(); } catch (e) {}
+                try { card.remove?.(); } catch (e) { }
                 resolve(val);
             };
 
@@ -993,7 +993,7 @@ class VirtualCursorEngine {
         try {
             element.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
             element.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
-        } catch (e) {}
+        } catch (e) { }
     }
 
     sleep(ms) {
@@ -1006,7 +1006,7 @@ class VirtualCursorEngine {
     abort() {
         this.isAborted = true;
         if (this.activeAskController) {
-            try { this.activeAskController.skip(); } catch (e) {}
+            try { this.activeAskController.skip(); } catch (e) { }
             this.activeAskController = null;
         }
         this.clearHighlight();

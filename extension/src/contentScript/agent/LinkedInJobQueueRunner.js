@@ -101,7 +101,7 @@
                     await new Promise((resolve) => {
                         chrome.storage.local.set({ linkedinQueueSettings: this.settings }, resolve);
                     });
-                } catch (e) {}
+                } catch (e) { }
             }
             return this.settings;
         }
@@ -117,7 +117,7 @@
                     await new Promise((resolve) => {
                         chrome.storage.local.set({ appliedJobIds: list }, resolve);
                     });
-                } catch (e) {}
+                } catch (e) { }
             }
         }
 
@@ -157,17 +157,17 @@
             };
 
             if (typeof this.onStatusChange === 'function') {
-                try { this.onStatusChange(payload); } catch (e) {}
+                try { this.onStatusChange(payload); } catch (e) { }
             }
             if (typeof window !== 'undefined' && window.__unifiedAutofillButtonInstance?.updateQueueProgress) {
-                try { window.__unifiedAutofillButtonInstance.updateQueueProgress(payload); } catch (e) {}
+                try { window.__unifiedAutofillButtonInstance.updateQueueProgress(payload); } catch (e) { }
             }
             try {
                 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
                     const p = chrome.runtime.sendMessage(payload);
-                    if (p && typeof p.catch === 'function') p.catch(() => {});
+                    if (p && typeof p.catch === 'function') p.catch(() => { });
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
 
         parseExclusionList(raw) {
@@ -336,7 +336,7 @@
                 this.executionGate.resume('queue_resume');
             }
             const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
-            waiters.forEach(fn => { try { fn(); } catch (e) {} });
+            waiters.forEach(fn => { try { fn(); } catch (e) { } });
             const max = Number(this.settings.maxApplicationsPerSession) || 15;
             this.emitStatus('running', `Queue: ${this.appliedCount}/${max} applied • Resuming...`);
         }
@@ -345,15 +345,15 @@
             this.isStopped = true;
             this.isPaused = false;
             if (this.abortController && !this.abortController.signal.aborted) {
-                try { this.abortController.abort(); } catch (e) {}
+                try { this.abortController.abort(); } catch (e) { }
             }
             if (this.executionGate && typeof this.executionGate.stop === 'function') {
                 this.executionGate.stop('queue_stopped');
             }
             const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
-            waiters.forEach(fn => { try { fn(); } catch (e) {} });
+            waiters.forEach(fn => { try { fn(); } catch (e) { } });
             if (this.orchestrator && typeof this.orchestrator.stop === 'function') {
-                try { this.orchestrator.stop(false); } catch (e) {}
+                try { this.orchestrator.stop(false); } catch (e) { }
             }
             this.emitStatus('stopped', `Stopped (${this.appliedCount} applied)`);
         }
@@ -403,7 +403,7 @@
                     } finally {
                         runner.isPaused = false;
                         const waiters = runner._pauseWaiters.splice(0, runner._pauseWaiters.length);
-                        waiters.forEach(fn => { try { fn(); } catch (e) {} });
+                        waiters.forEach(fn => { try { fn(); } catch (e) { } });
                         if (!runner.isStopped && prevState !== 'stopped') {
                             runner.emitStatus('running', `Queue: ${runner.appliedCount}/${max} applied • Resuming modal...`);
                         }

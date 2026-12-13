@@ -12,7 +12,7 @@
             return window.validateFieldValue;
         }
         if (typeof require === 'function') {
-            try { return require('./agent/UniversalFormScanner.js').validateFieldValue; } catch (e) {}
+            try { return require('./agent/UniversalFormScanner.js').validateFieldValue; } catch (e) { }
         }
         return null;
     }
@@ -48,7 +48,7 @@
                         chrome.storage.local.get(['enhancedCompatibilityMode'], (res) => resolve(res || {}));
                     });
                     return data.enhancedCompatibilityMode === true;
-                } catch (e) {}
+                } catch (e) { }
             }
             return false;
         }
@@ -160,7 +160,7 @@
             }
             const targetOutlineEl = descriptor?.groupEl || el;
             if (targetOutlineEl && targetOutlineEl.style) {
-                try { targetOutlineEl.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) {}
+                try { targetOutlineEl.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) { }
             }
         }
 
@@ -187,7 +187,7 @@
                     if (typeof getComputedStyle === 'function' && typeof window !== 'undefined' && node instanceof (window.Element || Object)) {
                         return getComputedStyle(node)?.pointerEvents === 'none';
                     }
-                } catch (e) {}
+                } catch (e) { }
                 return false;
             };
             if (clickTargetEl && hasPointerNone(clickTargetEl)) {
@@ -230,7 +230,7 @@
                 } else {
                     scrollEl?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
                 }
-            } catch (e) {}
+            } catch (e) { }
 
             // Compute center coordinates (clientX, clientY)
             const rectNode = (clickTargetEl && typeof clickTargetEl.getBoundingClientRect === 'function') ? clickTargetEl : inputEl;
@@ -243,7 +243,7 @@
             if (typeof targetNode.dispatchEvent === 'function') {
                 for (const evType of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'focus', 'mouseup', 'click']) {
                     if (evType === 'focus') {
-                        try { targetNode.focus?.(); } catch (e) {}
+                        try { targetNode.focus?.(); } catch (e) { }
                     }
                     try {
                         const Ctor = (evType.startsWith('pointer') && typeof PointerEvent !== 'undefined')
@@ -261,15 +261,15 @@
                                 try {
                                     Object.defineProperty(evObj, 'clientX', { value: clientX, configurable: true });
                                     Object.defineProperty(evObj, 'clientY', { value: clientY, configurable: true });
-                                } catch (e) {}
+                                } catch (e) { }
                             }
                             targetNode.dispatchEvent(evObj);
                         }
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             }
             if (!isOptionSelected() && Object.prototype.hasOwnProperty.call(targetNode, 'click') && typeof targetNode.click === 'function') {
-                try { targetNode.click(); } catch (e) {}
+                try { targetNode.click(); } catch (e) { }
             }
 
             if (isOptionSelected()) return true;
@@ -280,7 +280,7 @@
             if (inputEl && inputEl.tagName === 'INPUT') {
                 try {
                     if (typeof inputEl.click === 'function') inputEl.click();
-                } catch (e) {}
+                } catch (e) { }
                 if (!isOptionSelected()) {
                     try {
                         const desc = (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked'))
@@ -291,9 +291,9 @@
                         inputEl.checked = true;
                     }
                     if (typeof Event !== 'undefined' && typeof inputEl.dispatchEvent === 'function') {
-                        try { inputEl.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
-                        try { inputEl.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
-                        try { inputEl.dispatchEvent(new Event('ngModelChange', { bubbles: true })); } catch (e) {}
+                        try { inputEl.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) { }
+                        try { inputEl.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) { }
+                        try { inputEl.dispatchEvent(new Event('ngModelChange', { bubbles: true })); } catch (e) { }
                     }
                 }
                 if (isOptionSelected()) return true;
@@ -304,12 +304,12 @@
             // Step 3: WAI-ARIA Space keydown/keyup activation on focused radio / label
             const kbdTarget = ariaRadioEl || clickTargetEl || inputEl;
             if (kbdTarget) {
-                try { kbdTarget.focus?.(); } catch (e) {}
+                try { kbdTarget.focus?.(); } catch (e) { }
                 const KbdCtor = typeof KeyboardEvent !== 'undefined' ? KeyboardEvent : Event;
                 try {
                     kbdTarget.dispatchEvent?.(new KbdCtor('keydown', { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true, cancelable: true }));
                     kbdTarget.dispatchEvent?.(new KbdCtor('keyup', { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true, cancelable: true }));
-                } catch (e) {}
+                } catch (e) { }
                 if (isOptionSelected()) return true;
                 await sleepMs(40);
                 if (isOptionSelected()) return true;
@@ -671,7 +671,7 @@
                                 if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && parsed.x > 0 && parsed.y > 0) {
                                     coords = { x: Math.round(parsed.x), y: Math.round(parsed.y) };
                                 }
-                            } catch (e) {}
+                            } catch (e) { }
                         }
                     }
                 }

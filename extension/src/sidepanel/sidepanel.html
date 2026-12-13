@@ -186,6 +186,31 @@
                     </div>
                 </div>
 
+                <!-- Smart Focus Auto-Fill Control Card -->
+                <div class="claude-card" id="focusAutofillCard">
+                    <div class="card-header" style="margin-bottom:6px;">
+                        <div>
+                            <span class="card-title">Smart Focus Auto-Fill</span>
+                            <div class="card-subtitle" style="margin-top:2px;">Click or tab into a field to fill locally</div>
+                        </div>
+                        <span id="focusModeStatusBadge" class="badge-pill status-idle">Auto</span>
+                    </div>
+                    <div class="focus-mode-segmented" role="group" aria-label="Focus Auto-Fill Global Mode">
+                        <button type="button" id="focusModeAutoBtn" class="focus-seg-btn active" data-focus-mode="auto" title="Auto-enable on detected job application portals">Auto</button>
+                        <button type="button" id="focusModeOnBtn" class="focus-seg-btn" data-focus-mode="on" title="Always fill focused eligible fields">On</button>
+                        <button type="button" id="focusModeOffBtn" class="focus-seg-btn" data-focus-mode="off" title="Disable focus auto-fill everywhere">Off</button>
+                    </div>
+                    <div class="focus-site-override-row">
+                        <span class="focus-site-label">Site: <strong id="focusCurrentHost">--</strong></span>
+                        <select id="focusSiteOverrideSelect" aria-label="Per-site Focus Auto-Fill override">
+                            <option value="">Use Global</option>
+                            <option value="auto">Auto (Portals)</option>
+                            <option value="on">Always On</option>
+                            <option value="off">Off on Site</option>
+                        </select>
+                    </div>
+                </div>
+
                 <!-- Pre-Flight Plan Preview -->
                 <div class="claude-card">
                     <div class="card-header">

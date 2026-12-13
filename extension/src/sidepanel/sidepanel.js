@@ -598,11 +598,155 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
     }
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+        chrome.storage.onChanged.addListener((changes, area) => {
+            if (area === 'local' && changes?.focusAutofillSettings?.newValue) {
+                focusAutofillSettings = normalizeFocusSettingsObj(changes.focusAutofillSettings.newValue);
+                refreshFocusAutofillUI();
+            }
+        });
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // SMART FOCUS AUTO-FILL (Auto / On / Off + Per-Site Overrides)
+    // ──────────────────────────────────────────────────────────────────────────
+    const focusModeStatusBadge = document.getElementById('focusModeStatusBadge');
+    const focusModeButtons = document.querySelectorAll('[data-focus-mode]');
+    const focusCurrentHostEl = document.getElementById('focusCurrentHost');
+    const focusSiteOverrideSelect = document.getElementById('focusSiteOverrideSelect');
+    let focusAutofillSettings = { globalMode: 'auto', siteOverrides: {} };
+    let focusCurrentHost = '';
+    let focusTabPortalState = { isJobPortal: false, portalName: '' };
+
+    function normalizeFocusHost(urlOrHost = '') {
+        let raw = String(urlOrHost || '').trim().toLowerCase();
+        if (!raw) return '';
+        if (raw.includes('://')) {
+            try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) {}
+        } else {
+            raw = raw.split('/')[0].split(':')[0];
+        }
+        return raw.replace(/^www\./, '');
+    }
+
+    function normalizeFocusSettingsObj(raw = {}) {
+        const valid = new Set(['auto', 'on', 'off']);
+        const globalMode = valid.has(raw?.globalMode) ? raw.globalMode : 'auto';
+        const siteOverrides = {};
+        if (raw?.siteOverrides && typeof raw.siteOverrides === 'object') {
+            for (const [k, v] of Object.entries(raw.siteOverrides)) {
+                const nh = normalizeFocusHost(k);
+                if (nh && valid.has(v)) siteOverrides[nh] = v;
+            }
+        }
+        return { globalMode, siteOverrides };
+    }
+
+    function renderFocusAutofillControls() {
+        focusModeButtons.forEach((btn) => {
+            const m = btn.getAttribute('data-focus-mode');
+            btn.classList.toggle('active', m === focusAutofillSettings.globalMode);
+        });
+        if (focusCurrentHostEl) {
+            focusCurrentHostEl.textContent = focusCurrentHost || '--';
+        }
+        const siteOvr = focusCurrentHost ? (focusAutofillSettings.siteOverrides[focusCurrentHost] || '') : '';
+        if (focusSiteOverrideSelect) {
+            focusSiteOverrideSelect.value = siteOvr;
+            focusSiteOverrideSelect.disabled = !focusCurrentHost;
+        }
+        const effectiveMode = siteOvr || focusAutofillSettings.globalMode;
+        if (focusModeStatusBadge) {
+            if (effectiveMode === 'off') {
+                focusModeStatusBadge.textContent = siteOvr ? 'Off (Site)' : 'Off';
+                focusModeStatusBadge.className = 'badge-pill status-idle';
+            } else if (effectiveMode === 'on') {
+                focusModeStatusBadge.textContent = siteOvr ? 'On (Site)' : 'On • Active';
+                focusModeStatusBadge.className = 'badge-pill status-running';
+            } else if (focusTabPortalState.isJobPortal) {
+                focusModeStatusBadge.textContent = `Auto • Active`;
+                focusModeStatusBadge.className = 'badge-pill status-running';
+            } else {
+                focusModeStatusBadge.textContent = 'Auto • Standby';
+                focusModeStatusBadge.className = 'badge-pill status-idle';
+            }
+        }
+    }
+
+    async function refreshFocusAutofillUI(tabOverride = null) {
+        const tab = tabOverride || await getActiveTab();
+        if (tab?.url) {
+            focusCurrentHost = normalizeFocusHost(tab.url);
+        }
+        renderFocusAutofillControls();
+        if (tab?.id) {
+            chrome.tabs.sendMessage(tab.id, { type: 'GET_FOCUS_AUTOFILL_STATUS' }, (resp) => {
+                if (chrome.runtime.lastError || !resp || !resp.success) return;
+                if (resp.host) focusCurrentHost = normalizeFocusHost(resp.host);
+                focusTabPortalState = {
+                    isJobPortal: Boolean(resp.isJobPortal),
+                    portalName: resp.portalName || ''
+                };
+                renderFocusAutofillControls();
+            });
+        }
+    }
+
+    async function loadFocusAutofillSettings() {
+        try {
+            const res = await chrome.storage.local.get(['focusAutofillSettings']);
+            if (res?.focusAutofillSettings) {
+                focusAutofillSettings = normalizeFocusSettingsObj(res.focusAutofillSettings);
+            }
+        } catch (e) {}
+        renderFocusAutofillControls();
+    }
+
+    async function saveFocusAutofillSettings(nextSettings) {
+        focusAutofillSettings = normalizeFocusSettingsObj(nextSettings);
+        renderFocusAutofillControls();
+        try {
+            await chrome.storage.local.set({ focusAutofillSettings });
+        } catch (e) {}
+        const tab = await getActiveTab();
+        if (tab?.id) {
+            chrome.tabs.sendMessage(tab.id, { type: 'SET_FOCUS_AUTOFILL_SETTINGS', settings: focusAutofillSettings }, (resp) => {
+                if (!chrome.runtime.lastError && resp?.success) {
+                    focusTabPortalState = { isJobPortal: Boolean(resp.isJobPortal), portalName: resp.portalName || '' };
+                }
+                renderFocusAutofillControls();
+            });
+        }
+    }
+
+    focusModeButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const mode = btn.getAttribute('data-focus-mode') || 'auto';
+            saveFocusAutofillSettings({ ...focusAutofillSettings, globalMode: mode });
+            appendLog(`Smart Focus Auto-Fill global mode set to "${mode.toUpperCase()}".`, 'info');
+        });
+    });
+
+    if (focusSiteOverrideSelect) {
+        focusSiteOverrideSelect.addEventListener('change', () => {
+            if (!focusCurrentHost) return;
+            const val = focusSiteOverrideSelect.value;
+            const nextOverrides = { ...(focusAutofillSettings.siteOverrides || {}) };
+            if (val === 'auto' || val === 'on' || val === 'off') {
+                nextOverrides[focusCurrentHost] = val;
+            } else {
+                delete nextOverrides[focusCurrentHost];
+            }
+            saveFocusAutofillSettings({ ...focusAutofillSettings, siteOverrides: nextOverrides });
+            appendLog(`Site override for ${focusCurrentHost}: ${val ? val.toUpperCase() : 'Use Global'}.`, 'info');
+        });
+    }
 
     // Sync state & re-scan automatically on tab refresh or tab switch
     async function syncTabStateAndScan(retryIfEmpty = true) {
         const tab = await getActiveTab();
         if (!tab || !tab.id) return;
+        refreshFocusAutofillUI(tab);
 
         // Reset stale running badge if page refreshed and orchestrator is not running
         chrome.tabs.sendMessage(tab.id, { type: 'GET_AGENT_STATUS' }, (statusRes) => {
@@ -838,7 +982,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (/^https?:\/\//i.test(decoded)) {
                         urls.add(decoded.trim());
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
 
             // 3. Match raw http/https URLs in decompressed streams or plaintext
@@ -918,7 +1062,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                             offset += c.length;
                         }
                         decompressedStr = new TextDecoder('latin1').decode(out);
-                    } catch (e2) {}
+                    } catch (e2) { }
                 }
             }
 
@@ -1342,7 +1486,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             chrome.tabs.sendMessage(tab.id, {
                 type: 'UPDATE_CONTEXT_GRAPH_PROFILE',
                 profile: currentProfile
-            }, () => {});
+            }, () => { });
         }
 
         // Refresh all input fields in the Profile tab immediately
@@ -1439,7 +1583,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const words = jobDesc.toLowerCase().match(/\b[a-z]{3,}\b/g) || [];
         const resLower = resumeText.toLowerCase();
-        const unique = Array.from(new Set(words)).filter(w => !['and','the','with','for','that','this','from'].includes(w)).slice(0, 30);
+        const unique = Array.from(new Set(words)).filter(w => !['and', 'the', 'with', 'for', 'that', 'this', 'from'].includes(w)).slice(0, 30);
 
         const matched = unique.filter(w => resLower.includes(w));
         const missing = unique.filter(w => !resLower.includes(w));
@@ -1674,7 +1818,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     userProfile: currentProfile,
                     profile: currentProfile,
                     profile_corruption_purged_v1: true
-                }).catch?.(() => {});
+                }).catch?.(() => { });
             }
         }
 
@@ -1813,7 +1957,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             chrome.storage.sync.set({
                 autofillProfile: currentProfile,
                 userProfile: currentProfile
-            }).catch?.(() => {});
+            }).catch?.(() => { });
         }
 
         // Sync with active tab's UserContextGraphEngine and PersonalAgentBrain immediately
@@ -1823,7 +1967,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 chrome.tabs.sendMessage(tab.id, {
                     type: 'UPDATE_CONTEXT_GRAPH_PROFILE',
                     profile: currentProfile
-                }, () => {});
+                }, () => { });
             }
         } catch (syncErr) {
             // Non-blocking tab message error
@@ -1935,7 +2079,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const today = new Date();
         const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-        
+
         let appliedToday = 0;
         const activeDates = new Set();
 
@@ -1943,10 +2087,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!rec || !rec.date) continue;
             const d = new Date(rec.date);
             if (isNaN(d.getTime())) continue;
-            
+
             const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
             const isAppliedStatus = ['applied', 'submitted', 'interview', 'interviewing', 'offer'].includes(String(rec.status || '').toLowerCase());
-            
+
             if (dateStr === todayStr && isAppliedStatus) {
                 appliedToday++;
             }
@@ -2109,7 +2253,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             try {
                 const res = await sendMessageSafe(tab.id, { type: 'DETECT_JOB' });
                 detected = res?.job || null;
-            } catch (e) {}
+            } catch (e) { }
 
             const data = await chrome.storage.local.get(['applications']);
             const list = Array.isArray(data.applications) ? data.applications : [];
@@ -2142,9 +2286,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             const t = currentStreakStats.appliedToday;
             const b = currentStreakStats.bestStreak;
             const msg = `🔥 Application Streak: ${s} Day${s === 1 ? '' : 's'}\n` +
-                        `📅 Applied Today: ${t} job${t === 1 ? '' : 's'}\n` +
-                        `🏆 Best Streak: ${b} Day${b === 1 ? '' : 's'}\n\n` +
-                        (s > 0 ? `🚀 Keep the momentum going! Applying daily increases interview callbacks by up to 3x.` : `💡 Submit an application today to ignite your daily application streak!`);
+                `📅 Applied Today: ${t} job${t === 1 ? '' : 's'}\n` +
+                `🏆 Best Streak: ${b} Day${b === 1 ? '' : 's'}\n\n` +
+                (s > 0 ? `🚀 Keep the momentum going! Applying daily increases interview callbacks by up to 3x.` : `💡 Submit an application today to ignite your daily application streak!`);
             alert(msg);
         });
     }
@@ -2192,7 +2336,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         enabled = false;
                         settingEnhancedCompatibility.checked = false;
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
             await chrome.storage.local.set({ enhancedCompatibilityMode: enabled });
             appendLog(`Enhanced Compatibility Mode (CDP + Vision) ${enabled ? 'enabled' : 'disabled'}.`, 'info');
@@ -2417,7 +2561,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const tab = await getActiveTab();
             if (!tab) return;
             const msgType = isQueuePausedUI ? 'RESUME_LINKEDIN_QUEUE' : 'PAUSE_LINKEDIN_QUEUE';
-            chrome.tabs.sendMessage(tab.id, { type: msgType }).catch(() => {});
+            chrome.tabs.sendMessage(tab.id, { type: msgType }).catch(() => { });
         });
     }
 
@@ -2425,8 +2569,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnStopLinkedInAutoApply.addEventListener('click', async () => {
             const tab = await getActiveTab();
             if (tab) {
-                chrome.tabs.sendMessage(tab.id, { type: 'STOP_LINKEDIN_QUEUE' }).catch(() => {});
-                chrome.tabs.sendMessage(tab.id, { type: 'AGENT_SESSION_STOP' }).catch(() => {});
+                chrome.tabs.sendMessage(tab.id, { type: 'STOP_LINKEDIN_QUEUE' }).catch(() => { });
+                chrome.tabs.sendMessage(tab.id, { type: 'AGENT_SESSION_STOP' }).catch(() => { });
             }
             if (linkedinStatusBadge) {
                 linkedinStatusBadge.textContent = 'Stopped';
@@ -2464,8 +2608,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     await Promise.all([
         loadCandidateProfile(),
         loadAnswersData(),
-        loadSettings()
+        loadSettings(),
+        loadFocusAutofillSettings()
     ]);
     setupProfileAutoSave();
-    requestAnimationFrame(() => setTimeout(() => { scanPagePerception(); }, 20));
+    requestAnimationFrame(() => setTimeout(() => { scanPagePerception(); refreshFocusAutofillUI(); }, 20));
 });

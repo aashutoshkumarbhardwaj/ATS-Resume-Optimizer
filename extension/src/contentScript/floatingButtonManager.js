@@ -47,7 +47,7 @@ window.UnifiedAutofillButton = class {
                 });
                 return true;
             }
-        } catch (e) {}
+        } catch (e) { }
         cb({});
         return false;
     }
@@ -64,7 +64,7 @@ window.UnifiedAutofillButton = class {
                 });
                 return true;
             }
-        } catch (e) {}
+        } catch (e) { }
         if (cb) cb(false);
         return false;
     }
@@ -81,7 +81,7 @@ window.UnifiedAutofillButton = class {
                 });
                 return true;
             }
-        } catch (e) {}
+        } catch (e) { }
         if (cb) cb(null);
         return false;
     }
@@ -90,14 +90,14 @@ window.UnifiedAutofillButton = class {
         if (this._isDestroyed) return;
         this._isDestroyed = true;
         if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function' && this._onOrphanTeardown) {
-            try { window.removeEventListener('ats-agent-orphan-teardown', this._onOrphanTeardown); } catch (e) {}
+            try { window.removeEventListener('ats-agent-orphan-teardown', this._onOrphanTeardown); } catch (e) { }
         }
         this.stopMonitoring();
         for (const fn of this._teardownCleanups) {
-            try { fn(); } catch (e) {}
+            try { fn(); } catch (e) { }
         }
         this._teardownCleanups = [];
-        try { this.remove(); } catch (e) {}
+        try { this.remove(); } catch (e) { }
         if (typeof window !== 'undefined' && window.__unifiedAutofillButtonInstance === this) {
             window.__unifiedAutofillButtonInstance = null;
         }
@@ -229,9 +229,9 @@ window.UnifiedAutofillButton = class {
         document.addEventListener('click', onDocClick, true);
         document.addEventListener('keydown', onKeyDown, true);
         this._teardownCleanups.push(() => {
-            try { document.removeEventListener('focusin', onFocusIn, true); } catch (e) {}
-            try { document.removeEventListener('click', onDocClick, true); } catch (e) {}
-            try { document.removeEventListener('keydown', onKeyDown, true); } catch (e) {}
+            try { document.removeEventListener('focusin', onFocusIn, true); } catch (e) { }
+            try { document.removeEventListener('click', onDocClick, true); } catch (e) { }
+            try { document.removeEventListener('keydown', onKeyDown, true); } catch (e) { }
         });
     }
 
@@ -260,7 +260,7 @@ window.UnifiedAutofillButton = class {
         this.setupStorageListeners();
         // Clear any old active session flag on page load so reload NEVER auto-starts
         if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage && chrome.storage.local) {
-            try { chrome.storage.local.remove(['autonomousAgentSession']); } catch (e) {}
+            try { chrome.storage.local.remove(['autonomousAgentSession']); } catch (e) { }
         }
         if (typeof window !== 'undefined' && window.jobOrbitBridge) {
             window.jobOrbitBridge.registerCleanup(() => this.destroy());
@@ -300,11 +300,11 @@ window.UnifiedAutofillButton = class {
             try {
                 if (typeof container.setAttribute === 'function') container.setAttribute('popover', 'manual');
                 if (container.style) container.style.pointerEvents = 'none';
-            } catch (e) {}
-            
+            } catch (e) { }
+
             // Create shadow DOM for style isolation
             const shadow = container.attachShadow({ mode: 'open' });
-            
+
             // Create styles (Job Orbit Claude Aesthetic + Movable + Collapsible)
             const style = document.createElement('style');
             style.textContent = `
@@ -628,7 +628,7 @@ window.UnifiedAutofillButton = class {
                     display: none !important;
                 }
             `;
-            
+
             // Create button HTML
             const wrapper = document.createElement('div');
             wrapper.className = 'button-wrapper';
@@ -672,7 +672,7 @@ window.UnifiedAutofillButton = class {
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="#D97757"><path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z"/></svg>
                 <span>Job Orbit</span>
             `;
-            
+
             shadow.appendChild(style);
             shadow.appendChild(wrapper);
             shadow.appendChild(minPill);
@@ -687,7 +687,7 @@ window.UnifiedAutofillButton = class {
                         }
                         container.showPopover();
                     }
-                } catch (e) {}
+                } catch (e) { }
             };
             promoteFloatingBar();
 
@@ -714,7 +714,7 @@ window.UnifiedAutofillButton = class {
                 });
                 obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
             }
-            
+
             // Get elements from shadow DOM
             const agentBtn = wrapper.querySelector('#run-agent-btn');
             const agentPauseBtn = wrapper.querySelector('#agent-pause-btn');
@@ -760,7 +760,7 @@ window.UnifiedAutofillButton = class {
                         const src = res?.linkedinQueueSettings?.filterSource === 'custom' ? 'Custom' : 'Page';
                         queueFilterToggleBtn.textContent = `Filters: ${src}`;
                     });
-                } catch (e) {}
+                } catch (e) { }
             }
 
             // Smooth Dragging (works on drag handle, pill background, and minimized pill)
@@ -809,8 +809,8 @@ window.UnifiedAutofillButton = class {
             window.addEventListener('pointermove', onPointerMove);
             window.addEventListener('pointerup', onPointerUp);
             this._teardownCleanups.push(() => {
-                try { window.removeEventListener('pointermove', onPointerMove); } catch (e) {}
-                try { window.removeEventListener('pointerup', onPointerUp); } catch (e) {}
+                try { window.removeEventListener('pointermove', onPointerMove); } catch (e) { }
+                try { window.removeEventListener('pointerup', onPointerUp); } catch (e) { }
             });
 
             // Attach event listeners
@@ -871,7 +871,7 @@ window.UnifiedAutofillButton = class {
                 const onAgentStateEv = (ev) => syncToolbarState(ev?.detail || {});
                 window.addEventListener('joborbit-agent-state', onAgentStateEv);
                 this._teardownCleanups.push(() => {
-                    try { window.removeEventListener('joborbit-agent-state', onAgentStateEv); } catch (e) {}
+                    try { window.removeEventListener('joborbit-agent-state', onAgentStateEv); } catch (e) { }
                 });
                 try {
                     if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.session?.onChanged) {
@@ -882,10 +882,10 @@ window.UnifiedAutofillButton = class {
                         };
                         chrome.storage.session.onChanged.addListener(onSessChange);
                         this._teardownCleanups.push(() => {
-                            try { chrome.storage?.session?.onChanged?.removeListener?.(onSessChange); } catch (e) {}
+                            try { chrome.storage?.session?.onChanged?.removeListener?.(onSessChange); } catch (e) { }
                         });
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
             instantBtn.addEventListener('click', () => {
                 if (didMove) return;
@@ -938,7 +938,7 @@ window.UnifiedAutofillButton = class {
                 e.stopPropagation();
                 this.hideButton();
             });
-            
+
             console.log('[UnifiedButton] Button injected successfully');
         } catch (error) {
             console.error('[UnifiedButton] Error injecting button:', error);
@@ -1024,7 +1024,7 @@ window.UnifiedAutofillButton = class {
             chrome.storage.local.remove(['autonomousAgentSession']);
         }
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-            chrome.runtime.sendMessage({ type: 'AGENT_SESSION_STOP' }).catch(() => {});
+            chrome.runtime.sendMessage({ type: 'AGENT_SESSION_STOP' }).catch(() => { });
         }
 
         this.setRunningState(false);
@@ -1128,7 +1128,7 @@ window.UnifiedAutofillButton = class {
                     const age = Date.now() - (session.timestamp || 0);
                     // Check if session is fresh (within 3 minutes)
                     if (age < 180000) {
-                        console.log(`[UnifiedButton] 🔄 Active session found across page navigation! Age: ${Math.round(age/1000)}s. Resuming agent...`);
+                        console.log(`[UnifiedButton] 🔄 Active session found across page navigation! Age: ${Math.round(age / 1000)}s. Resuming agent...`);
                         this.setRunningState(true);
                         setTimeout(() => {
                             if (this.agentState === 'running') {
@@ -1175,9 +1175,9 @@ window.UnifiedAutofillButton = class {
             };
             chrome.storage.onChanged.addListener(onChanged);
             this._teardownCleanups.push(() => {
-                try { chrome.storage?.onChanged?.removeListener?.(onChanged); } catch (e) {}
+                try { chrome.storage?.onChanged?.removeListener?.(onChanged); } catch (e) { }
             });
-        } catch (e) {}
+        } catch (e) { }
     }
 
     /**
@@ -1190,7 +1190,7 @@ window.UnifiedAutofillButton = class {
             return;
         }
         this.isProcessing = true;
-        
+
         const capturedTarget = (mode === 'simple' || mode === 'instant')
             ? (customOptions.targetElement || (this.isUsableFocusedField(this.lastFocusedField) ? this.lastFocusedField : null))
             : null;
@@ -1212,13 +1212,13 @@ window.UnifiedAutofillButton = class {
                 }
             }
         }
-        
+
         try {
             // Get profile from storage safely via ExtensionBridge (handles context invalidation gracefully)
             this._safeStorageGet(['autofillProfile', 'userProfile', 'user_profile', 'profile', 'candidate_profile', 'activePersona'], (result) => {
                 if (this._isDestroyed) return;
                 const profile = result.activePersona || result.autofillProfile || result.userProfile || result.user_profile || result.profile || result.candidate_profile || {};
-                
+
                 console.log('[UnifiedButton] 📦 Profile:', profile ? `present (${Object.keys(profile).length} keys)` : 'EMPTY');
 
                 // Coordinate subframes (Greenhouse, Lever, Workday, SmartRecruiters, Zoho iframes) when triggered from top frame
@@ -1230,31 +1230,31 @@ window.UnifiedAutofillButton = class {
                         profile
                     });
                 }
-                
+
                 // Call AutofillOrchestrator directly - no messaging!
                 console.log(`[UnifiedButton] 🚀 Calling AutofillOrchestrator in ${mode} mode...`);
-                
+
                 try {
                     const OrchClass = (typeof window !== 'undefined' && window.AutofillOrchestrator) || (typeof AutofillOrchestrator !== 'undefined' ? AutofillOrchestrator : null);
                     if (!OrchClass) {
                         throw new Error('AutofillOrchestrator not available. Please reload the webpage (Ctrl+R / Cmd+R).');
                     }
-                    
+
                     const orchestrator = new OrchClass();
                     this.activeOrchestrator = orchestrator;
-                    
+
                     const startOptions = Object.assign({ profile, mode, targetElement: capturedTarget }, customOptions);
                     orchestrator.start(startOptions).then(result => {
                         console.log('[UnifiedButton] ✅ Autofill done:', result);
-                        
+
                         const filledCount = (result && result.data) ? (result.data.filled || 0) : ((result && result.stats) ? result.stats.filled : 0);
-                        
+
                         if (filledCount > 0) {
                             this.showToast(toastEl, `✅ Filled ${filledCount} field${filledCount !== 1 ? 's' : ''}!`, 'success');
                         } else {
                             this.showToast(toastEl, mode === 'simple' ? 'No empty matching fields' : 'Scan complete', 'info');
                         }
-                        
+
                         this.isProcessing = false;
                         this.setRunningState(false);
                     }).catch(error => {
@@ -1263,7 +1263,7 @@ window.UnifiedAutofillButton = class {
                         this.isProcessing = false;
                         this.setRunningState(false);
                     });
-                    
+
                 } catch (error) {
                     console.error('[UnifiedButton] ❌ Error:', error.message);
                     this.showToast(toastEl, 'Error: ' + error.message, 'error');
@@ -1283,7 +1283,7 @@ window.UnifiedAutofillButton = class {
     showToast(toastEl, message, type = 'info') {
         toastEl.textContent = message;
         toastEl.classList.add('show');
-        
+
         setTimeout(() => {
             toastEl.classList.remove('show');
         }, 3000);

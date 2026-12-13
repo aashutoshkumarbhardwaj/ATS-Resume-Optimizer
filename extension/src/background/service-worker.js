@@ -1590,6 +1590,55 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
+    if (request.type === 'GET_FOCUS_AUTOFILL_SETTINGS') {
+        if (!chrome.storage?.local?.get) {
+            sendResponse({ success: true, settings: { globalMode: 'auto', siteOverrides: {} } });
+            return false;
+        }
+        chrome.storage.local.get(['focusAutofillSettings'], (res) => {
+            const raw = res?.focusAutofillSettings || {};
+            const valid = new Set(['auto', 'on', 'off']);
+            const globalMode = valid.has(raw.globalMode) ? raw.globalMode : 'auto';
+            const siteOverrides = (raw.siteOverrides && typeof raw.siteOverrides === 'object') ? raw.siteOverrides : {};
+            sendResponse({ success: true, settings: { globalMode, siteOverrides } });
+        });
+        return true;
+    }
+
+    if (request.type === 'SET_FOCUS_AUTOFILL_SETTINGS') {
+        const raw = request.settings || {};
+        const valid = new Set(['auto', 'on', 'off']);
+        const globalMode = valid.has(raw.globalMode) ? raw.globalMode : 'auto';
+        const siteOverrides = {};
+        if (raw.siteOverrides && typeof raw.siteOverrides === 'object') {
+            for (const [k, v] of Object.entries(raw.siteOverrides)) {
+                const nh = String(k || '').trim().toLowerCase().replace(/^www\./, '');
+                if (nh && valid.has(v)) siteOverrides[nh] = v;
+            }
+        }
+        const normalized = { globalMode, siteOverrides };
+        const dispatchToActive = (tabId) => {
+            if (tabId) {
+                chrome.tabs.sendMessage(tabId, { type: 'SET_FOCUS_AUTOFILL_SETTINGS', settings: normalized }, () => {
+                    void chrome.runtime?.lastError;
+                    sendResponse({ success: true, settings: normalized });
+                });
+            } else {
+                sendResponse({ success: true, settings: normalized });
+            }
+        };
+        if (chrome.storage?.local?.set) {
+            chrome.storage.local.set({ focusAutofillSettings: normalized }, () => {
+                if (request.tabId) dispatchToActive(request.tabId);
+                else if (chrome.tabs?.query) chrome.tabs.query({ active: true, currentWindow: true }, (t) => dispatchToActive(t?.[0]?.id));
+                else sendResponse({ success: true, settings: normalized });
+            });
+            return true;
+        }
+        sendResponse({ success: true, settings: normalized });
+        return false;
+    }
+
     if (request.type === 'BROADCAST_FILL_FRAMES' || request.type === 'ENSURE_AND_DISPATCH_TO_TAB') {
         const targetTabId = request.tabId || sender?.tab?.id;
         if (!targetTabId) {

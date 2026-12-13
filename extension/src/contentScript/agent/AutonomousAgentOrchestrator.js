@@ -82,13 +82,13 @@ class AutonomousAgentOrchestrator {
                     this.isPaused = false;
                     if (this.state === 'PAUSED_MANUAL') this.state = 'RUNNING';
                     const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
-                    waiters.forEach(fn => { try { fn(); } catch (e) {} });
+                    waiters.forEach(fn => { try { fn(); } catch (e) { } });
                 } else if (evt.status === 'STOPPED' && (this.isRunning || this.isPaused)) {
                     this.isRunning = false;
                     this.isPaused = false;
                     this.state = 'STOPPED';
                     const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
-                    waiters.forEach(fn => { try { fn(); } catch (e) {} });
+                    waiters.forEach(fn => { try { fn(); } catch (e) { } });
                 }
             });
         }
@@ -174,7 +174,7 @@ class AutonomousAgentOrchestrator {
             try {
                 this._reverseSyncDoc.removeEventListener('change', this._reverseSyncHandler, true);
                 this._reverseSyncDoc.removeEventListener('blur', this._reverseSyncHandler, true);
-            } catch (e) {}
+            } catch (e) { }
         }
         this._reverseSyncHandler = null;
         this._reverseSyncDoc = null;
@@ -236,7 +236,7 @@ class AutonomousAgentOrchestrator {
         try {
             if (this._onAnchorFocusIn) this._anchorDoc.removeEventListener('focusin', this._onAnchorFocusIn, true);
             if (this._onAnchorPointerDown) this._anchorDoc.removeEventListener('pointerdown', this._onAnchorPointerDown, true);
-        } catch (e) {}
+        } catch (e) { }
         this._cursorAnchorListenersAttached = false;
         this._onAnchorFocusIn = null;
         this._onAnchorPointerDown = null;
@@ -297,19 +297,19 @@ class AutonomousAgentOrchestrator {
             if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
                 window.dispatchEvent(new CustomEvent('joborbit-agent-state', { detail: statePayload }));
             }
-        } catch (e) {}
+        } catch (e) { }
 
         try {
             if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.session?.set) {
-                chrome.storage.session.set({ jobOrbitAgentState: statePayload }).catch?.(() => {});
+                chrome.storage.session.set({ jobOrbitAgentState: statePayload }).catch?.(() => { });
             }
-        } catch (e) {}
+        } catch (e) { }
 
         try {
             if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime?.sendMessage) {
-                chrome.runtime.sendMessage({ type: 'AGENT_STATE_CHANGE', ...statePayload }).catch?.(() => {});
+                chrome.runtime.sendMessage({ type: 'AGENT_STATE_CHANGE', ...statePayload }).catch?.(() => { });
             }
-        } catch (e) {}
+        } catch (e) { }
 
         this.emitProgress(
             this.isPaused ? 'pause' : (newState === 'STOPPED' ? 'stopped' : (newState === 'COMPLETED' ? 'verify' : 'plan')),
@@ -439,12 +439,12 @@ class AutonomousAgentOrchestrator {
             this.isPaused = false;
             if (wasNeedsAttentionEnded && this._lastStartOptions) {
                 const resumeIdx = this._pendingResumeIndex;
-                this.start({ ...this._lastStartOptions, _resumedFromNeedsAttention: true, _resumeIndex: resumeIdx }).catch(() => {});
+                this.start({ ...this._lastStartOptions, _resumedFromNeedsAttention: true, _resumeIndex: resumeIdx }).catch(() => { });
                 return true;
             }
             this.setState('RUNNING', 'Agent resumed', '▶');
             const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
-            waiters.forEach(fn => { try { fn(); } catch (e) {} });
+            waiters.forEach(fn => { try { fn(); } catch (e) { } });
             return true;
         }
         return false;
@@ -1017,6 +1017,16 @@ class AutonomousAgentOrchestrator {
                 if (this.snapshotEngine) {
                     singleField.refId = this.snapshotEngine.getRefForElement(targetedEl) || singleField.refId;
                 }
+                if (options.focusTriggered && this.isFieldAlreadyFilled(singleField, targetedEl)) {
+                    return {
+                        status: 'skipped_already_filled',
+                        mode: 'instant',
+                        focusTriggered: true,
+                        targeted: true,
+                        data: { ...this.stats },
+                        stats: this.stats
+                    };
+                }
                 targetFields = [singleField];
             } else {
                 const seenRadios = new Set();
@@ -1072,12 +1082,16 @@ class AutonomousAgentOrchestrator {
                     if (!this.skippedRadioGroups) this.skippedRadioGroups = new Set();
                     if (skipUid) this.skippedRadioGroups.add(skipUid);
                     if (element && element.style) {
-                        try { element.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) {}
+                        try { element.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) { }
                     }
                     this.stats.skipped++;
                     continue;
                 }
-                if (answer === null && (isTargetedSingleField || isRequiredField) && this.cursor && typeof this.cursor.askUser === 'function') {
+                const allowAskPrompt = options.allowAskUser !== undefined
+                    ? Boolean(options.allowAskUser)
+                    : !Boolean(options.focusTriggered);
+
+                if (answer === null && allowAskPrompt && (isTargetedSingleField || isRequiredField) && this.cursor && typeof this.cursor.askUser === 'function') {
                     const wasMounted = Boolean(this.cursor.isMounted);
                     const opts = Array.isArray(field.options) && field.options.length > 0
                         ? field.options.slice(0, 8)
@@ -1646,7 +1660,7 @@ class AutonomousAgentOrchestrator {
                                 this.sessionSkippedUids.add(skipUid);
                             }
                             if (element && element.style) {
-                                try { element.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) {}
+                                try { element.style.outline = '1.5px dashed rgba(217, 119, 87, 0.55)'; } catch (e) { }
                             }
                             this.filledFieldsRecord.push({
                                 id: field.id || field.name || field.label,
@@ -1881,7 +1895,7 @@ class AutonomousAgentOrchestrator {
                 const firstMissing = remainingRequired[0];
                 const attentionMsg = `Paused — ${remainingRequired.length} required field${remainingRequired.length === 1 ? '' : 's'} need attention`;
                 this.scrollIfNeeded(firstMissing.element);
-                try { this.cursor.highlightElement?.(firstMissing.element); } catch (e) {}
+                try { this.cursor.highlightElement?.(firstMissing.element); } catch (e) { }
                 this.isRunning = false;
                 this.setState('PAUSED_NEEDS_ATTENTION', attentionMsg, '⚠️');
                 return {
@@ -1907,7 +1921,7 @@ class AutonomousAgentOrchestrator {
             }
             console.error('[AgentOrchestrator] ❌ Execution error:', error);
             this.cursor.setStatus(`Error: ${error.message}`, '❌', 'error');
-            try { await this.cursor.sleep(3000); } catch (_) {}
+            try { await this.cursor.sleep(3000); } catch (_) { }
             return { status: 'ERROR', error: error.message, stats: this.stats };
         } finally {
             if (this._needsAttentionHalt) {
@@ -1980,52 +1994,52 @@ class AutonomousAgentOrchestrator {
             this.state = 'RUNNING';
         }
         try {
-        for (let cycle = 0; cycle < maxCycles && this.isRunning; cycle++) {
-            await this.waitIfPaused();
-            if (!this.isRunning) break;
-            const snapshot = this.snapshotEngine.captureSnapshot(rootNode, { excludeUids: completedUids });
-            const interactiveNodes = (snapshot?.nodes || []).filter(n => n.role !== 'button' && (!n.uid || !this.sessionSkippedUids.has(n.uid)));
-            if (interactiveNodes.length === 0) break;
-
-            cyclesRun++;
-            const batchPlan = await this.brain.resolveSnapshotBatch(
-                { ...snapshot, nodes: interactiveNodes },
-                { ...pageContext, usedValues, virtualCursor: this.cursor, strictInstantOnly: Boolean(options.strictInstantOnly) }
-            );
-
-            let actedThisCycle = 0;
-            for (const act of (batchPlan?.actions || [])) {
+            for (let cycle = 0; cycle < maxCycles && this.isRunning; cycle++) {
                 await this.waitIfPaused();
                 if (!this.isRunning) break;
-                if (act.uid && this.sessionSkippedUids.has(act.uid)) {
-                    completedUids.add(act.uid);
-                    totalSkipped++;
-                    continue;
-                }
-                const execRes = await this.actionExecutor.executeActionByRef(
-                    act.ref,
-                    { ...act, recordSession: true },
-                    {
-                        usedValues,
-                        pageContext,
-                        enhancedCompatibilityMode: options.enhancedCompatibilityMode
-                    }
-                );
-                if (act.uid) completedUids.add(act.uid);
-                executedActions.push({ cycle, ref: act.ref, uid: act.uid, action: act.action, value: execRes?.value ?? act.value, ...execRes });
-                if (execRes?.success && !execRes?.skipped) {
-                    totalFilled++;
-                    actedThisCycle++;
-                } else {
-                    totalSkipped++;
-                }
-            }
+                const snapshot = this.snapshotEngine.captureSnapshot(rootNode, { excludeUids: completedUids });
+                const interactiveNodes = (snapshot?.nodes || []).filter(n => n.role !== 'button' && (!n.uid || !this.sessionSkippedUids.has(n.uid)));
+                if (interactiveNodes.length === 0) break;
 
-            if (actedThisCycle === 0) break;
-            if (options.resnapshotDelayMs && this.cursor?.sleep) {
-                await this.cursor.sleep(options.resnapshotDelayMs);
+                cyclesRun++;
+                const batchPlan = await this.brain.resolveSnapshotBatch(
+                    { ...snapshot, nodes: interactiveNodes },
+                    { ...pageContext, usedValues, virtualCursor: this.cursor, strictInstantOnly: Boolean(options.strictInstantOnly) }
+                );
+
+                let actedThisCycle = 0;
+                for (const act of (batchPlan?.actions || [])) {
+                    await this.waitIfPaused();
+                    if (!this.isRunning) break;
+                    if (act.uid && this.sessionSkippedUids.has(act.uid)) {
+                        completedUids.add(act.uid);
+                        totalSkipped++;
+                        continue;
+                    }
+                    const execRes = await this.actionExecutor.executeActionByRef(
+                        act.ref,
+                        { ...act, recordSession: true },
+                        {
+                            usedValues,
+                            pageContext,
+                            enhancedCompatibilityMode: options.enhancedCompatibilityMode
+                        }
+                    );
+                    if (act.uid) completedUids.add(act.uid);
+                    executedActions.push({ cycle, ref: act.ref, uid: act.uid, action: act.action, value: execRes?.value ?? act.value, ...execRes });
+                    if (execRes?.success && !execRes?.skipped) {
+                        totalFilled++;
+                        actedThisCycle++;
+                    } else {
+                        totalSkipped++;
+                    }
+                }
+
+                if (actedThisCycle === 0) break;
+                if (options.resnapshotDelayMs && this.cursor?.sleep) {
+                    await this.cursor.sleep(options.resnapshotDelayMs);
+                }
             }
-        }
         } finally {
             if (!wasRunning) {
                 this.isRunning = false;
@@ -2776,12 +2790,12 @@ class AutonomousAgentOrchestrator {
                             ? PointerEvent
                             : (typeof MouseEvent !== 'undefined' ? MouseEvent : null);
                         if (Ctor) target.dispatchEvent(new Ctor(evType, { bubbles: true, cancelable: true }));
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             }
             const hasOwnClick = Object.prototype.hasOwnProperty.call(target, 'click');
             if ((typeof target.dispatchEvent !== 'function' || hasOwnClick) && typeof target.click === 'function') {
-                try { target.click(); } catch (e) {}
+                try { target.click(); } catch (e) { }
             }
         };
 
@@ -2868,7 +2882,7 @@ class AutonomousAgentOrchestrator {
                     inputEl.dispatchEvent(new Event('change', { bubbles: true }));
                 }
             } else if (desiredState && keyTarget) {
-                try { keyTarget.focus?.(); } catch (e) {}
+                try { keyTarget.focus?.(); } catch (e) { }
                 if (typeof KeyboardEvent !== 'undefined' && typeof keyTarget.dispatchEvent === 'function') {
                     keyTarget.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', keyCode: 32, bubbles: true, cancelable: true }));
                     keyTarget.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', keyCode: 32, bubbles: true, cancelable: true }));
@@ -3382,7 +3396,7 @@ class AutonomousAgentOrchestrator {
                     this._collectShadowRoots(sr, visited, out, depth + 1);
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
         return out;
     }
 
@@ -3453,7 +3467,7 @@ class AutonomousAgentOrchestrator {
             try {
                 addUnique(Array.from(container.querySelectorAll(optionSel) || []));
                 if (results.length > 0) return results;
-            } catch (e) {}
+            } catch (e) { }
         }
 
         // 3. Global Portal Fallback (document.body + open Shadow DOM)
@@ -3469,7 +3483,7 @@ class AutonomousAgentOrchestrator {
             if (!root || typeof root.querySelectorAll !== 'function') continue;
             try {
                 addUnique(Array.from(root.querySelectorAll(portalOptionSel) || []));
-            } catch (e) {}
+            } catch (e) { }
             if (results.length > 0) return results;
         }
 
@@ -3490,7 +3504,7 @@ class AutonomousAgentOrchestrator {
                     addUnique(Array.from(pop.querySelectorAll('[role="option"], li, [data-value], div[tabindex]') || []));
                     if (results.length > 0) return results;
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
 
         return results;
@@ -3532,7 +3546,7 @@ class AutonomousAgentOrchestrator {
                         const txt = (n.textContent || n.innerText || '').trim();
                         if (txt && emptyRe.test(txt)) return true;
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
             try {
                 const rowNodes = Array.from(root.querySelectorAll('[role="option"], [role="listbox"] li, [role="status"]') || []);
@@ -3543,7 +3557,7 @@ class AutonomousAgentOrchestrator {
                         return true;
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
         return false;
     }
@@ -3874,7 +3888,7 @@ class AutonomousAgentOrchestrator {
                     if (Ctor) {
                         target.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true }));
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
         };
 
@@ -3892,7 +3906,7 @@ class AutonomousAgentOrchestrator {
             const toggleBtn = el.closest?.('.select__control, .select2-container, [data-combobox]')?.querySelector?.('.select__dropdown-indicator, .select2-selection__arrow, button[aria-label*="open" i], button[aria-label*="toggle" i]');
             if (toggleBtn && toggleBtn !== el) {
                 dispatchPointerMouse(toggleBtn, ['pointerdown', 'mousedown', 'mouseup', 'click']);
-                try { toggleBtn.click?.(); } catch (e) {}
+                try { toggleBtn.click?.(); } catch (e) { }
             }
         }
 
@@ -3940,7 +3954,7 @@ class AutonomousAgentOrchestrator {
                 const finish = (res) => {
                     if (done) return;
                     done = true;
-                    try { observer?.disconnect(); } catch (e) {}
+                    try { observer?.disconnect(); } catch (e) { }
                     if (poller) clearInterval(poller);
                     if (timer) clearTimeout(timer);
                     resolve(res);
@@ -3952,7 +3966,7 @@ class AutonomousAgentOrchestrator {
                         if (snap) finish(snap);
                     });
                     observer.observe(bodyTarget, { childList: true, subtree: true, attributes: true });
-                } catch (e) {}
+                } catch (e) { }
 
                 poller = setInterval(() => {
                     const snap = checkNow();
@@ -3976,9 +3990,9 @@ class AutonomousAgentOrchestrator {
                 try {
                     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
                     el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-                } catch (e) {}
+                } catch (e) { }
             }
-            try { el.blur?.(); } catch (e) {}
+            try { el.blur?.(); } catch (e) { }
             await sleepMs(60);
             if (String(el.value || '').trim().length > 0 && el.getAttribute?.('aria-invalid') !== 'true') {
                 if (typeof this.dismissLingeringPopoffs === 'function') {
@@ -4034,7 +4048,7 @@ class AutonomousAgentOrchestrator {
         };
 
         if (!isSelectionCommitted()) {
-            try { el.focus?.(); } catch (e) {}
+            try { el.focus?.(); } catch (e) { }
             const activeId = el.getAttribute?.('aria-activedescendant');
             const firstOpt = snapshot.opts[0];
             const firstAlreadyFocused = Boolean(
@@ -4047,12 +4061,12 @@ class AutonomousAgentOrchestrator {
                     try {
                         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
                         el.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
-                    } catch (e) {}
+                    } catch (e) { }
                 }
                 try {
                     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
                     el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-                } catch (e) {}
+                } catch (e) { }
             }
             await sleepMs(80);
         }
@@ -4683,6 +4697,197 @@ class AutonomousAgentOrchestrator {
         return true;
     }
 
+    static get DEFAULT_FOCUS_SETTINGS() {
+        return { globalMode: 'auto', siteOverrides: {} };
+    }
+
+    static normalizeFocusHostname(hostOrUrl = '') {
+        let raw = String(hostOrUrl || '').trim().toLowerCase();
+        if (!raw) return '';
+        if (raw.includes('://')) {
+            try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) {}
+        } else {
+            raw = raw.split('/')[0].split(':')[0];
+        }
+        return raw.replace(/^www\./, '');
+    }
+
+    static normalizeFocusSettings(raw = {}) {
+        const valid = new Set(['auto', 'on', 'off']);
+        const globalMode = valid.has(raw?.globalMode) ? raw.globalMode : 'auto';
+        const siteOverrides = {};
+        if (raw?.siteOverrides && typeof raw.siteOverrides === 'object') {
+            for (const [k, v] of Object.entries(raw.siteOverrides)) {
+                const nh = AutonomousAgentOrchestrator.normalizeFocusHostname(k);
+                if (nh && valid.has(v)) {
+                    siteOverrides[nh] = v;
+                }
+            }
+        }
+        return { globalMode, siteOverrides };
+    }
+
+    static resolveEffectiveFocusMode(rawSettings = {}, hostOrUrl = '') {
+        const settings = AutonomousAgentOrchestrator.normalizeFocusSettings(rawSettings);
+        const host = AutonomousAgentOrchestrator.normalizeFocusHostname(
+            hostOrUrl || (typeof window !== 'undefined' ? window.location?.hostname || window.location?.href : '')
+        );
+        const override = host && settings.siteOverrides[host] ? settings.siteOverrides[host] : null;
+        return {
+            effectiveMode: override || settings.globalMode,
+            source: override ? 'site' : 'global',
+            globalMode: settings.globalMode,
+            siteOverride: override,
+            host
+        };
+    }
+
+    static detectJobApplicationPortal(doc = (typeof document !== 'undefined' ? document : null), loc = (typeof window !== 'undefined' ? window.location : null), targetElement = null) {
+        const href = String(loc?.href || '').toLowerCase();
+        const hostname = AutonomousAgentOrchestrator.normalizeFocusHostname(loc?.hostname || href);
+        const path = String(loc?.pathname || '').toLowerCase();
+
+        // 1. Direct ATS & job board host matches (fast O(1) without outerHTML serialization)
+        const atsHosts = [
+            ['greenhouse.io', 'Greenhouse'],
+            ['lever.co', 'Lever'],
+            ['myworkdayjobs.com', 'Workday'],
+            ['workday.com', 'Workday'],
+            ['ashbyhq.com', 'AshbyHQ'],
+            ['smartrecruiters.com', 'SmartRecruiters'],
+            ['workable.com', 'Workable'],
+            ['icims.com', 'iCIMS'],
+            ['jobvite.com', 'Jobvite'],
+            ['breezy.hr', 'Breezy HR'],
+            ['bamboohr.com', 'BambooHR'],
+            ['recruitee.com', 'Recruitee'],
+            ['applytojob.com', 'JazzHR'],
+            ['rippling.com', 'Rippling'],
+            ['taleo.net', 'Taleo'],
+            ['successfactors', 'SuccessFactors'],
+            ['csod.com', 'Cornerstone'],
+            ['dayforcehcm.com', 'Dayforce'],
+            ['ultipro.com', 'UKG Pro'],
+            ['paylocity.com', 'Paylocity'],
+            ['wellfound.com', 'Wellfound'],
+            ['naukri.com', 'Naukri'],
+            ['foundit.', 'Foundit'],
+            ['dice.com', 'Dice'],
+            ['ziprecruiter.com', 'ZipRecruiter'],
+            ['glassdoor.', 'Glassdoor']
+        ];
+        for (const [pattern, name] of atsHosts) {
+            if (hostname.includes(pattern)) {
+                return { isJobPortal: true, portalName: name, reason: 'ats_host' };
+            }
+        }
+
+        if (hostname.includes('indeed.') && (hostname.includes('smartapply') || /\/apply|viewjob|beta-apply/i.test(href))) {
+            return { isJobPortal: true, portalName: 'Indeed', reason: 'indeed_apply' };
+        }
+
+        if (hostname.includes('linkedin.com')) {
+            const hasEasyApplyModal = Boolean(doc?.querySelector?.('.jobs-easy-apply-modal, [data-test-modal-id="easy-apply-modal"], [role="dialog"] [data-test-form-element-label]'));
+            if (hasEasyApplyModal || path.startsWith('/jobs')) {
+                return { isJobPortal: true, portalName: 'LinkedIn', reason: hasEasyApplyModal ? 'linkedin_easy_apply' : 'linkedin_jobs' };
+            }
+            return { isJobPortal: false, portalName: 'LinkedIn', reason: 'linkedin_non_jobs' };
+        }
+
+        // 2. ATS-specific DOM containers on custom company career domains
+        if (doc && typeof doc.querySelector === 'function') {
+            const atsDomMatches = [
+                ['#grnhse_app, form#application_form[action*="greenhouse"]', 'Greenhouse'],
+                ['.ashby-application-form, [data-testid="application-form"]', 'AshbyHQ'],
+                ['[data-automation-id="applyManually"], [data-automation-id*="workdayApplication"]', 'Workday'],
+                ['#lever-jobs-container, form[action*="lever.co"]', 'Lever'],
+                ['.smartrecruiters-application, oc-application-form', 'SmartRecruiters'],
+                ['iframe[src*="greenhouse.io"], iframe[src*="lever.co"], iframe[src*="ashbyhq.com"], iframe[src*="myworkdayjobs.com"], iframe[src*="smartrecruiters.com"], iframe[src*="icims.com"], iframe[src*="workable.com"]', 'Embedded ATS Portal']
+            ];
+            for (const [sel, name] of atsDomMatches) {
+                try {
+                    if (doc.querySelector(sel)) {
+                        return { isJobPortal: true, portalName: name, reason: 'ats_dom_marker' };
+                    }
+                } catch (e) {}
+            }
+        }
+
+        // 3. Google Forms & Generic Career Portals — require job/application signals (never disturb plain consumer forms)
+        const isGoogleForm = hostname.includes('docs.google.com') && href.includes('/forms/');
+        const titleText = String(doc?.title || '').toLowerCase();
+        const headingText = String(doc?.querySelector?.('h1, [role="heading"][aria-level="1"]')?.textContent || '').toLowerCase();
+        const urlOrTitleJobSignal = /\b(apply|application|careers?|jobs?|candidate|recruit(?:ment|ing)?|hiring|talent|position|vacancy|internship|fellowship|resume)\b/i.test(`${path} ${titleText} ${headingText}`);
+
+        const formRoot = targetElement?.closest?.('form, [role="dialog"], dialog, main') || doc?.querySelector?.('form, [role="dialog"], main') || doc;
+        let formJobSignal = false;
+        if (formRoot && typeof formRoot.querySelector === 'function') {
+            const hasResumeUpload = Boolean(formRoot.querySelector('input[type="file"][name*="resume" i], input[type="file"][name*="cv" i], input[type="file"][id*="resume" i], input[type="file"][id*="cv" i]'));
+            if (hasResumeUpload) {
+                formJobSignal = true;
+            } else {
+                const sampleText = Array.from(formRoot.querySelectorAll?.('label, legend, [role="heading"]') || [])
+                    .slice(0, 20)
+                    .map(n => n?.textContent || '')
+                    .join(' ');
+                if (/\b(resume|curriculum\s*vitae|\bcv\b|linkedin\s*(?:profile|url)|work\s*authorization|sponsorship|notice\s*period|expected\s*salary|years?\s*of\s*experience|github\s*(?:profile|url))\b/i.test(sampleText)) {
+                    formJobSignal = true;
+                }
+            }
+        }
+
+        if (isGoogleForm) {
+            if (urlOrTitleJobSignal && formJobSignal) {
+                return { isJobPortal: true, portalName: 'Google Forms (Job Application)', reason: 'google_form_job' };
+            }
+            return { isJobPortal: false, portalName: 'Google Forms', reason: 'google_form_non_job' };
+        }
+
+        if (urlOrTitleJobSignal && formJobSignal) {
+            return { isJobPortal: true, portalName: 'Career Portal', reason: 'generic_career_form' };
+        }
+
+        return { isJobPortal: false, portalName: hostname || 'Webpage', reason: 'non_job_page' };
+    }
+
+    static isEligibleFocusFillTarget(el, effectiveMode = 'auto', orchInstance = null) {
+        if (!el || typeof el !== 'object') return false;
+        if (el.disabled || el.readOnly) return false;
+        if (el.isConnected === false) return false;
+        if (typeof el.closest === 'function' && el.closest('#ats-unified-autofill-button, #ats-agent-ghost-overlay')) {
+            return false;
+        }
+        const tag = String(el.tagName || '').toUpperCase();
+        const role = String(el.getAttribute?.('role') || '').toLowerCase();
+        const type = String(el.type || '').toLowerCase();
+        const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ||
+            role === 'combobox' || role === 'textbox' ||
+            el.isContentEditable || el.getAttribute?.('contenteditable') === 'true';
+        if (!isEditable) return false;
+
+        if (tag === 'INPUT' && ['hidden', 'password', 'file', 'submit', 'button', 'image', 'reset', 'search', 'radio', 'checkbox'].includes(type)) {
+            return false;
+        }
+        if (role === 'searchbox' || role === 'radio' || role === 'checkbox' || role === 'switch') return false;
+
+        // Block sensitive auth / OTP / credit-card / checkout inputs even when mode === 'on'
+        const autoComp = String(el.getAttribute?.('autocomplete') || '').toLowerCase();
+        if (/^cc-|current-password|new-password|one-time-code/.test(autoComp)) return false;
+
+        const attrText = `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute?.('aria-label') || ''}`.toLowerCase();
+        if (/\b(password|passcode|pin|otp|one[-_\s]*time|cvv|cvc|card\s*number|credit\s*card|debit\s*card|expiry|search|query)\b/i.test(attrText)) {
+            return false;
+        }
+
+        if (orchInstance && typeof orchInstance.isJobApplicationField === 'function') {
+            if (!orchInstance.isJobApplicationField(el)) return false;
+        } else if (typeof AutonomousAgentOrchestrator.prototype.isJobApplicationField === 'function') {
+            if (!AutonomousAgentOrchestrator.prototype.isJobApplicationField(el)) return false;
+        }
+
+        return true;
+    }
+
     /**
      * Scroll element into view ONLY if it sits outside the comfortable viewport band [80px, innerHeight - 100px].
      * Prevents erratic up-and-down page jumping.
@@ -4700,7 +4905,7 @@ class AutonomousAgentOrchestrator {
             try {
                 el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
                 return true;
-            } catch (e) {}
+            } catch (e) { }
         }
         return false;
     }
@@ -5518,11 +5723,11 @@ class AutonomousAgentOrchestrator {
         this.detachReverseSyncListener();
         this.detachUserCursorAnchorTracker();
         if (typeof this._externalAskResolver === 'function') {
-            try { this._externalAskResolver(null); } catch (e) {}
+            try { this._externalAskResolver(null); } catch (e) { }
             this._externalAskResolver = null;
         }
         const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
-        waiters.forEach(fn => { try { fn(); } catch (e) {} });
+        waiters.forEach(fn => { try { fn(); } catch (e) { } });
         this.currentWaitingField = null;
         this.setState('STOPPED', 'Agent stopped.', '⏹');
         this.emitProgress('stopped', 'Agent stopped.', { isRunning: false, done: true, state: 'STOPPED', status: 'STOPPED' });
