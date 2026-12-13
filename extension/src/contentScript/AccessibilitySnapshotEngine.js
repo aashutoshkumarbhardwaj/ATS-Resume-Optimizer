@@ -42,6 +42,8 @@
             this.elementToRef = new WeakMap();
             this.refDescriptors = new Map();
             this.lastSnapshot = null;
+            this._inFlightScan = null;
+            this._activeScanAbort = null;
         }
 
         _makeWeakRef(el) {
@@ -102,6 +104,12 @@
             if (!node) return false;
             try {
                 if (node.style?.pointerEvents === 'none') return true;
+                // Skip expensive getComputedStyle on non-interactive layout DIV/SPAN nodes
+                const tag = String(node.tagName || '').toUpperCase();
+                const role = String(node.getAttribute?.('role') || '').toLowerCase();
+                if ((tag === 'DIV' || tag === 'SPAN') && !role && !node.hasAttribute?.('data-test-text-selectable-option')) {
+                    return false;
+                }
                 if (typeof getComputedStyle === 'function' && typeof window !== 'undefined' && node instanceof (window.Element || Object)) {
                     const cs = getComputedStyle(node);
                     if (cs && cs.pointerEvents === 'none') return true;
@@ -568,37 +576,273 @@
             if (!rootNode || depth > 5 || visited.has(rootNode)) return out;
             visited.add(rootNode);
 
-            const interactiveQuery = 'input, textarea, select, button, [role="combobox"], [role="listbox"], [role="radiogroup"], [role="radio"], [role="checkbox"], [role="switch"], [role="textbox"], [role="spinbutton"], [contenteditable="true"]';
+            const interactiveQuery = this._includeButtons
+                ? 'input:not([type="hidden"]), textarea, select, button, [role="combobox"], [role="listbox"], [role="radiogroup"], [role="radio"], [role="checkbox"], [role="switch"], [role="textbox"], [role="spinbutton"], [contenteditable="true"]'
+                : 'input:not([type="hidden"]), textarea, select, button[aria-haspopup], button[role="radio"], button[role="checkbox"], button[role="switch"], [role="combobox"], [role="listbox"], [role="radiogroup"], [role="radio"], [role="checkbox"], [role="switch"], [role="textbox"], [role="spinbutton"], [contenteditable="true"]';
             try {
                 if (typeof rootNode.querySelectorAll === 'function') {
                     const found = rootNode.querySelectorAll(interactiveQuery) || [];
                     for (let i = 0; i < found.length; i++) {
-                        if (!visited.has(found[i]) && !this._isExtensionUi(found[i])) {
-                            out.push({ el: found[i], doc: rootNode });
+                        const node = found[i];
+                        if (node && !visited.has(node) && !this._isExtensionUi(node)) {
+                            out.push({ el: node, doc: rootNode });
                         }
                     }
 
-                    // Descend open shadowRoots and accessible same-origin iframes via * scan
-                    const all = rootNode.querySelectorAll('*') || [];
-                    for (let i = 0; i < all.length; i++) {
-                        const node = all[i];
-                        if (!node || this._isExtensionUi(node)) continue;
-                        if (node.shadowRoot && node.shadowRoot.mode !== 'closed') {
-                            this._collectInteractiveCandidates(node.shadowRoot, visited, out, depth + 1);
+                    // Inspect same-origin iframes directly without scanning all layout divs/spans
+                    const iframes = rootNode.querySelectorAll('iframe, frame') || [];
+                    for (let i = 0; i < iframes.length; i++) {
+                        const frameEl = iframes[i];
+                        if (!frameEl || this._isExtensionUi(frameEl)) continue;
+                        try {
+                            const childDoc = frameEl.contentDocument || frameEl.contentWindow?.document;
+                            if (childDoc) {
+                                this._collectInteractiveCandidates(childDoc, visited, out, depth + 1);
+                            }
+                        } catch (crossOriginErr) { /* Ignore cross-origin iframes */ }
+                    }
+
+                    // Descend open shadow roots via fast element walk (avoid unnecessary layout calls)
+                    if (typeof document !== 'undefined' && typeof document.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+                        const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_ELEMENT);
+                        let cur = walker.nextNode();
+                        while (cur) {
+                            if (cur.shadowRoot && cur.shadowRoot.mode !== 'closed' && !this._isExtensionUi(cur)) {
+                                this._collectInteractiveCandidates(cur.shadowRoot, visited, out, depth + 1);
+                            }
+                            cur = walker.nextNode();
                         }
-                        if (node.tagName === 'IFRAME') {
-                            try {
-                                const childDoc = node.contentDocument || node.contentWindow?.document;
-                                if (childDoc) {
-                                    this._collectInteractiveCandidates(childDoc, visited, out, depth + 1);
-                                }
-                            } catch (crossOriginErr) { /* Ignore cross-origin iframes */ }
+                    } else {
+                        const all = rootNode.querySelectorAll('*') || [];
+                        for (let i = 0; i < all.length; i++) {
+                            const node = all[i];
+                            if (node && node.shadowRoot && node.shadowRoot.mode !== 'closed' && !this._isExtensionUi(node)) {
+                                this._collectInteractiveCandidates(node.shadowRoot, visited, out, depth + 1);
+                            }
                         }
                     }
                 }
             } catch (e) { }
 
             return out;
+        }
+
+        _buildCandidateDescriptor(el, doc, i, assignUid, options = {}) {
+            const role = this._computeRole(el);
+            if (!role || role === 'radiogroup' || role === 'radio') return null;
+            if (role === 'option' && !options.includeStandaloneOptions) return null;
+
+            const elTagUpper = String(el.tagName || '').toUpperCase();
+            if (['DIV', 'SECTION', 'SPAN', 'FIELDSET', 'UL', 'LI'].includes(elTagUpper) && typeof el.querySelector === 'function') {
+                if (el.querySelector('input:not([type="hidden"]):not([aria-hidden="true"]), select:not([aria-hidden="true"]), textarea:not([aria-hidden="true"])')) {
+                    return null;
+                }
+            }
+            if (this._isHiddenOrDisabled(el)) return null;
+
+            const uid = assignUid(el, i);
+            const excludeUids = options.excludeUids instanceof Set ? options.excludeUids : null;
+            if (excludeUids && excludeUids.has(uid)) return null;
+
+            const name = this._computeAccessibleName(el, doc);
+            const autocomplete = String(el.getAttribute?.('autocomplete') || el.autocomplete || '').trim();
+            const isCombobox = role === 'combobox' || this._isSearchableCombobox(el);
+            const required = Boolean(
+                el.required ||
+                el.hasAttribute?.('required') ||
+                el.getAttribute?.('aria-required') === 'true' ||
+                name.includes('*') ||
+                /\brequired\b/i.test(name)
+            );
+
+            let currentVal = '';
+            if (role === 'checkbox' || role === 'switch') {
+                currentVal = el.checked || el.getAttribute?.('aria-checked') === 'true' ? 'checked' : 'unchecked';
+            } else if (el.tagName === 'SELECT') {
+                const selOpt = el.options?.[el.selectedIndex];
+                const optTxt = this._cleanText(selOpt?.textContent || selOpt?.text || el.value || '');
+                currentVal = /^(?:select|choose|--|select an option)$/i.test(optTxt) ? '' : optTxt;
+            } else if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') {
+                currentVal = this._cleanText(el.textContent || '');
+            } else {
+                currentVal = String(el.value ?? '').trim();
+            }
+
+            const extractedOpts = this._extractOptionsForControl(el, role, doc);
+            const expanded = el.getAttribute?.('aria-expanded') === 'true';
+            const hasPopup = Boolean(el.getAttribute?.('aria-haspopup') || isCombobox);
+            const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+
+            let disclosureText = '';
+            if (role === 'checkbox') {
+                const prev = el.closest?.('.form-group, .field, fieldset, div')?.previousElementSibling;
+                if (prev && /privacy|policy|consent|agree|terms|disclosure/i.test(prev.textContent || '')) {
+                    disclosureText = this._cleanText(prev.textContent || '').slice(0, 180);
+                }
+            }
+
+            const fieldType = role === 'checkbox' || role === 'switch'
+                ? 'checkbox'
+                : (isCombobox && el.tagName !== 'SELECT'
+                    ? 'custom-select'
+                    : (el.tagName === 'SELECT' ? 'select' : (el.tagName === 'TEXTAREA' ? 'textarea' : (el.type || 'text'))));
+
+            return {
+                refId: '',
+                uid,
+                agentId: uid,
+                role,
+                type: fieldType,
+                inputType: String(el.type || fieldType).toLowerCase(),
+                tagName: el.tagName || '',
+                name: name || '',
+                label: name || el.placeholder || el.name || el.id || '',
+                accessibleName: name || '',
+                hasAccessibleIdentity: Boolean(name),
+                autocomplete,
+                placeholder: el.placeholder || el.getAttribute?.('placeholder') || '',
+                ariaLabel: el.getAttribute?.('aria-label') || '',
+                disclosureText,
+                state: {
+                    value: currentVal,
+                    checked: Boolean(el.checked || el.getAttribute?.('aria-checked') === 'true'),
+                    expanded,
+                    required,
+                    disabled: Boolean(el.disabled),
+                    hasPopup
+                },
+                required,
+                isCombobox,
+                isChoiceGroup: role === 'checkbox' || role === 'switch',
+                options: extractedOpts,
+                rect,
+                elementRef: el,
+                element: el,
+                clickTargetEl: role === 'checkbox' ? this._getChoiceClickTarget(el) : el
+            };
+        }
+
+        _finalizeSnapshotNodes(semanticNodes) {
+            semanticNodes.sort((a, b) => {
+                const ra = a.rect;
+                const rb = b.rect;
+                if (!ra || !rb) return 0;
+                const dy = (ra.top || 0) - (rb.top || 0);
+                if (Math.abs(dy) > 8) return dy;
+                return (ra.left || 0) - (rb.left || 0);
+            });
+
+            let refCounter = 0;
+            for (const descriptor of semanticNodes) {
+                refCounter++;
+                const refId = `e${refCounter}`;
+                descriptor.refId = refId;
+                const targetEl = descriptor.elementRef || descriptor.element;
+                if (targetEl) {
+                    this.refToWeakRef.set(refId, this._makeWeakRef(targetEl));
+                    this.refToDirectFallback.set(refId, targetEl);
+                    this.elementToRef.set(targetEl, refId);
+                }
+                this.refToUid.set(refId, descriptor.uid);
+                this.refDescriptors.set(refId, descriptor);
+            }
+
+            const snapshot = {
+                snapshotId: `snap_${Date.now()}`,
+                nodes: semanticNodes,
+                refCount: semanticNodes.length,
+                text: this.serializeSnapshot({ nodes: semanticNodes })
+            };
+            this.lastSnapshot = snapshot;
+            return snapshot;
+        }
+
+        async captureSnapshotAsync(rootNode = (typeof document !== 'undefined' ? document : null), options = {}) {
+            if (this._activeScanAbort) {
+                try { this._activeScanAbort.abort(); } catch (e) {}
+            }
+            const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            this._activeScanAbort = abortCtrl;
+            const externalSignal = options.signal || null;
+            const isAborted = () => Boolean(abortCtrl?.signal?.aborted || externalSignal?.aborted);
+
+            const runPromise = (async () => {
+                this._includeButtons = Boolean(options.includeButtons);
+                const excludeUids = options.excludeUids instanceof Set ? options.excludeUids : new Set();
+
+                this.refToWeakRef.clear();
+                this.refToDirectFallback.clear();
+                this.refToUid.clear();
+                this.elementToRef = new WeakMap();
+                this.refDescriptors.clear();
+
+                if (!rootNode || isAborted()) {
+                    return this.lastSnapshot || { snapshotId: `snap_${Date.now()}`, nodes: [], text: '', refCount: 0 };
+                }
+
+                const startRoot = rootNode.body && typeof rootNode.querySelectorAll === 'function' ? rootNode : (rootNode.body || rootNode);
+                const rawCandidates = this._collectInteractiveCandidates(startRoot);
+                const seenEls = new Set();
+                const semanticNodes = [];
+                let yieldCount = 0;
+
+                const assignUid = (el, fallbackSeed) => {
+                    let uid = el.getAttribute?.('data-agent-uid') || el.getAttribute?.('data-agent-id') || el.dataset?.agentUid || '';
+                    if (!uid) {
+                        uid = `uid-${Date.now().toString(36)}-${fallbackSeed}-${Math.random().toString(36).slice(2, 6)}`;
+                        try {
+                            el.setAttribute?.('data-agent-uid', uid);
+                            if (!el.getAttribute?.('data-agent-id')) el.setAttribute?.('data-agent-id', uid);
+                        } catch (e) {}
+                    }
+                    return uid;
+                };
+
+                const radioGroups = this.extractAllRadioGroups(startRoot);
+                for (const rg of radioGroups) {
+                    if (isAborted() || semanticNodes.length >= this.maxSnapshotNodes) break;
+                    if (Array.isArray(rg.optionEls)) rg.optionEls.forEach(o => seenEls.add(o));
+                    if (rg.element) seenEls.add(rg.element);
+                    if (rg.groupEl) seenEls.add(rg.groupEl);
+                    if (!excludeUids.has(rg.uid)) semanticNodes.push({ ...rg, refId: '' });
+                }
+
+                const CHUNK_SIZE = 40;
+                const budgetMs = Number.isFinite(options.chunkBudgetMs) ? options.chunkBudgetMs : 12;
+                let chunkStart = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+
+                for (let i = 0; i < rawCandidates.length; i++) {
+                    if (isAborted() || semanticNodes.length >= this.maxSnapshotNodes) break;
+                    const { el, doc } = rawCandidates[i];
+                    if (el && !seenEls.has(el)) {
+                        seenEls.add(el);
+                        const desc = this._buildCandidateDescriptor(el, doc, i, assignUid, options);
+                        if (desc) semanticNodes.push(desc);
+                    }
+
+                    if ((i + 1) % CHUNK_SIZE === 0 && i + 1 < rawCandidates.length) {
+                        const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+                        if ((now - chunkStart) > budgetMs || options.forceChunkYield) {
+                            yieldCount++;
+                            await new Promise((resolve) => setTimeout(resolve, 0));
+                            chunkStart = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+                        }
+                    }
+                }
+
+                if (isAborted()) {
+                    return { snapshotId: `snap_${Date.now()}`, nodes: [], text: '', refCount: 0, aborted: true, yieldCount };
+                }
+
+                const snap = this._finalizeSnapshotNodes(semanticNodes);
+                snap.yieldCount = yieldCount;
+                return snap;
+            })();
+
+            this._inFlightScan = runPromise.finally(() => {
+                if (this._inFlightScan === runPromise) this._inFlightScan = null;
+            });
+            return this._inFlightScan;
         }
 
         /**

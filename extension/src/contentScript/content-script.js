@@ -24,6 +24,12 @@
 
     window.resumeFixerScriptInjected = true;
     window.__resumeFixerGenerationId = __currentGenId;
+    window.__atsContentScriptReady = true;
+    if (__csBridge && typeof __csBridge.registerCleanup === 'function') {
+        __csBridge.registerCleanup(() => {
+            window.__atsContentScriptReady = false;
+        });
+    }
 
     console.log('Resume Fixer content script loaded');
 
@@ -502,9 +508,12 @@
                         jobTitle: pageTitle
                     };
 
-                    // Keep PREVIEW_ACTION_PLAN strictly local & fast (no live network LLM requests while opening panel)
+                    // Keep PREVIEW_ACTION_PLAN strictly local & fast, yielding cleanly on large forms
                     const plan = [];
-                    for (const node of snapshot) {
+                    const CHUNK_SIZE = 40;
+                    let chunkStart = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+                    for (let idx = 0; idx < snapshot.length; idx++) {
+                        const node = snapshot[idx];
                         let predictedValue = null;
                         if (brain) {
                             try {
@@ -530,11 +539,25 @@
                             predictedValue: predictedValue || node.value || '',
                             status: (node.value && node.value !== '***MASKED***' && String(node.value).trim().length > 0) ? 'prefilled' : (predictedValue ? 'ready' : 'empty')
                         });
+                        if ((idx + 1) % CHUNK_SIZE === 0 && idx + 1 < snapshot.length) {
+                            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+                            if (now - chunkStart > 12) {
+                                await new Promise(r => setTimeout(r, 0));
+                                chunkStart = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+                            }
+                        }
                     }
+
+                    const hasAtsIframe = Boolean(
+                        window.self === window.top &&
+                        typeof document !== 'undefined' &&
+                        document.querySelector?.('iframe[src*="greenhouse"], iframe[src*="myworkdayjobs"], iframe[src*="lever.co"], iframe[src*="ashbyhq"], iframe[src*="smartrecruiters"], iframe[src*="icims"]')
+                    );
 
                     sendResponse({
                         success: true,
                         platform,
+                        hasAtsIframe,
                         totalFields: plan.length,
                         plan
                     });
@@ -2506,22 +2529,20 @@
         ${initTopStyle}
         ${initRightStyle}
         ${initLeftStyle}
-        background: #FFFFFF;
+        background: rgba(255, 255, 255, 0.98);
         color: #1C1B18;
         border: 1px solid #E5E2DC;
         padding: 12px 14px;
         border-radius: 12px;
         cursor: pointer;
         z-index: 2147483646;
-        box-shadow: 0 8px 24px rgba(28, 27, 24, 0.12), 0 2px 6px rgba(28, 27, 24, 0.04);
+        box-shadow: 0 4px 14px rgba(28, 27, 24, 0.12);
         transition: box-shadow 0.2s ease, border-color 0.2s ease, opacity 0.15s ease, transform 0.15s ease;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', sans-serif;
         min-width: 210px;
         max-width: 250px;
         box-sizing: border-box;
         user-select: none;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
     `;
 
         // Card hover aesthetic

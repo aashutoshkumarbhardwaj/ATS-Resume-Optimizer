@@ -143,6 +143,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ──────────────────────────────────────────────────────────────────────────
     // TAB NAVIGATION
     // ──────────────────────────────────────────────────────────────────────────
+    // Navigation & Lazy Tab Hydration State
+    let activeTabName = 'tab-agent';
+    const loadedTabs = new Set(['tab-agent']);
+
+    function _spDebugTiming(label, startMs, extra = null) {
+        if (!globalThis.__JOB_ORBIT_DEBUG_TIMING || typeof performance === 'undefined') return;
+        const ms = Math.round((performance.now() - startMs) * 100) / 100;
+        console.log(`[SidePanel][Perf] ${label}: ${ms}ms`, extra || '');
+    }
+
+    function renderChunkedFragment(container, items = [], renderItemNode, chunkSize = 40) {
+        if (!container) return;
+        container.innerHTML = '';
+        if (!Array.isArray(items) || items.length === 0) return;
+
+        const appendSlice = (startIdx) => {
+            const endIdx = Math.min(items.length, startIdx + chunkSize);
+            const frag = document.createDocumentFragment();
+            for (let i = startIdx; i < endIdx; i++) {
+                const node = renderItemNode(items[i], i);
+                if (node) frag.appendChild(node);
+            }
+            container.appendChild(frag);
+            if (endIdx < items.length) {
+                setTimeout(() => appendSlice(endIdx), 0);
+            }
+        };
+
+        if (items.length <= 50) {
+            appendSlice(0);
+        } else {
+            appendSlice(0);
+        }
+    }
+
     navTabs.forEach(tab => {
         tab.addEventListener('click', () => {
             navTabs.forEach(t => t.classList.remove('active'));
@@ -150,14 +185,42 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             tab.classList.add('active');
             const targetId = tab.getAttribute('data-tab');
+            activeTabName = targetId || 'tab-agent';
             const targetPane = document.getElementById(targetId);
             if (targetPane) targetPane.classList.add('active');
 
-            if (targetId === 'tab-agent') scanPagePerception();
-            if (targetId === 'tab-resume') ensureResumeToolsLoaded();
-            if (targetId === 'tab-answers') renderAnswersList();
-            if (targetId === 'tab-profile') loadCandidateProfile();
-            if (targetId === 'tab-kanban') loadKanbanData();
+            if (targetId === 'tab-agent') {
+                scanPagePerception();
+            } else if (targetId === 'tab-resume') {
+                ensureResumeToolsLoaded();
+                if (!loadedTabs.has('tab-resume')) {
+                    loadedTabs.add('tab-resume');
+                    if (typeof loadSavedResumeState === 'function') loadSavedResumeState();
+                }
+            } else if (targetId === 'tab-answers') {
+                if (!loadedTabs.has('tab-answers')) {
+                    loadedTabs.add('tab-answers');
+                    loadAnswersData();
+                } else {
+                    renderAnswersList();
+                }
+            } else if (targetId === 'tab-profile') {
+                loadedTabs.add('tab-profile');
+                loadCandidateProfile();
+            } else if (targetId === 'tab-linkedin') {
+                if (!loadedTabs.has('tab-linkedin')) {
+                    loadedTabs.add('tab-linkedin');
+                    if (typeof loadLinkedInQueueSettings === 'function') loadLinkedInQueueSettings();
+                }
+            } else if (targetId === 'tab-kanban') {
+                loadedTabs.add('tab-kanban');
+                loadKanbanData();
+            } else if (targetId === 'tab-settings') {
+                if (!loadedTabs.has('tab-settings')) {
+                    loadedTabs.add('tab-settings');
+                    loadSettings();
+                }
+            }
         });
     });
 
@@ -337,6 +400,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     let _scanInFlight = null;
+    let _scanAbortController = null;
     let _lastScanAt = 0;
 
     async function scanPagePerception(opts = {}) {
@@ -345,8 +409,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!manual && _scanInFlight) return _scanInFlight;
         if (!manual && now - _lastScanAt < 450) return;
 
+        if (_scanAbortController) {
+            try { _scanAbortController.abort(); } catch (e) {}
+        }
+        const localAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        _scanAbortController = localAbort;
+
         const runScan = async () => {
+            const scanStart = typeof performance !== 'undefined' ? performance.now() : 0;
             const tab = await getActiveTab();
+            if (localAbort?.signal?.aborted) return;
             if (!tab || !tab.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
                 platformBadge.textContent = 'Ready';
                 detectedPlatformText.textContent = 'Web Page';
@@ -359,7 +431,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             appendLog('Perceiving active ATS page structure...');
 
             const applyPerception = (response) => {
-                if (!response || response.__error || !response.success || (response.totalFields === 0 && response.platform === 'Generic')) {
+                if (localAbort?.signal?.aborted) return true;
+                if (!response || response.__error || !response.success || (response.totalFields === 0 && response.platform === 'Generic' && !response.hasAtsIframe)) {
                     return false;
                 }
                 platformBadge.textContent = response.platform;
@@ -379,21 +452,36 @@ document.addEventListener('DOMContentLoaded', async () => {
             };
 
             try {
+                // Top-frame-first perception scan: avoid iframe storms unless top frame flags an ATS iframe or manual Rescan clicked
                 let topRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, { frameId: 0 }, 500);
-                if (applyPerception(topRes)) return;
+                if (localAbort?.signal?.aborted) return;
+                if (topRes && topRes.success && (topRes.totalFields > 0 || (!topRes.hasAtsIframe && topRes.platform !== 'Generic'))) {
+                    if (applyPerception(topRes)) {
+                        _spDebugTiming('scanPagePerception(top)', scanStart);
+                        return;
+                    }
+                }
 
-                let anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, null, 500);
-                if (applyPerception(anyRes)) return;
+                const shouldQueryChildFrames = Boolean(manual || topRes?.hasAtsIframe);
+                if (shouldQueryChildFrames) {
+                    let anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, null, 500);
+                    if (localAbort?.signal?.aborted) return;
+                    if (applyPerception(anyRes)) {
+                        _spDebugTiming('scanPagePerception(allFrames)', scanStart);
+                        return;
+                    }
 
-                // Only trigger heavy 36-script all_frames injection on manual rescan/refresh (never block panel startup!)
-                if (manual && (topRes?.__error || anyRes?.__error)) {
-                    appendLog('Re-connecting extension to active tab...', 'info');
-                    const injected = await ensureContentScriptsInjected(tab.id);
-                    if (injected) {
-                        topRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, { frameId: 0 }, 600);
-                        if (applyPerception(topRes)) return;
-                        anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, null, 600);
-                        if (applyPerception(anyRes)) return;
+                    // Only trigger heavy multi-script injection on explicit manual Rescan
+                    if (manual && (topRes?.__error || anyRes?.__error)) {
+                        appendLog('Re-connecting extension to active tab...', 'info');
+                        const injected = await ensureContentScriptsInjected(tab.id);
+                        if (localAbort?.signal?.aborted) return;
+                        if (injected) {
+                            topRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, { frameId: 0 }, 600);
+                            if (applyPerception(topRes)) return;
+                            anyRes = await sendMessageSafe(tab.id, { type: 'PREVIEW_ACTION_PLAN', profile: currentProfile }, null, 600);
+                            if (applyPerception(anyRes)) return;
+                        }
                     }
                 }
 
@@ -401,6 +489,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 detectedPlatformText.textContent = 'Generic Web';
                 detectedFieldsCount.textContent = '0';
                 renderPlan([]);
+                _spDebugTiming('scanPagePerception(empty)', scanStart);
             } catch (e) {
                 console.warn('[Claude SidePanel] Scan error:', e);
             }
@@ -423,21 +512,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             planEtaSubtitle.textContent = `${plan.length} field${plan.length === 1 ? '' : 's'} ready • Est. ~${estSeconds}s`;
         }
 
-        let html = '';
-        plan.forEach((item, idx) => {
+        renderChunkedFragment(planContainer, plan, (item, idx) => {
+            const div = document.createElement('div');
+            div.className = 'plan-item';
             const valDisplay = item.predictedValue ? escapeHtml(item.predictedValue) : '(Empty)';
-            html += `
-                <div class="plan-item">
-                    <div style="display:flex; justify-content:space-between; align-items:center;">
-                        <span style="font-weight:600; font-size:11.5px;">${idx + 1}. ${escapeHtml(item.label)}${item.required ? ' *' : ''}</span>
-                        <span class="badge-subtle">${escapeHtml(item.type)}</span>
-                    </div>
-                    <div style="font-size:11px; color:#D97757; font-family:monospace; background:#fff; padding:2px 6px; border-radius:3px; border:1px solid #E8E6DF; word-break:break-all; margin-top:2px;">
-                        ${valDisplay}
-                    </div>
+            div.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span style="font-weight:600; font-size:11.5px;">${idx + 1}. ${escapeHtml(item.label)}${item.required ? ' *' : ''}</span>
+                    <span class="badge-subtle">${escapeHtml(item.type)}</span>
+                </div>
+                <div style="font-size:11px; color:#D97757; font-family:monospace; background:#fff; padding:2px 6px; border-radius:3px; border:1px solid #E8E6DF; word-break:break-all; margin-top:2px;">
+                    ${valDisplay}
                 </div>`;
-        });
-        planContainer.innerHTML = html;
+            return div;
+        }, 40);
     }
 
     function setStepState(step, desc) {
@@ -599,11 +687,29 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+        let storageChangedTimer = null;
+        let pendingChangedKeys = new Set();
         chrome.storage.onChanged.addListener((changes, area) => {
-            if (area === 'local' && changes?.focusAutofillSettings?.newValue) {
-                focusAutofillSettings = normalizeFocusSettingsObj(changes.focusAutofillSettings.newValue);
-                refreshFocusAutofillUI();
-            }
+            if (area !== 'local' || !changes) return;
+            for (const k of Object.keys(changes)) pendingChangedKeys.add(k);
+            clearTimeout(storageChangedTimer);
+            storageChangedTimer = setTimeout(() => {
+                const keys = new Set(pendingChangedKeys);
+                pendingChangedKeys.clear();
+                if (keys.has('focusAutofillSettings') && changes.focusAutofillSettings?.newValue) {
+                    focusAutofillSettings = normalizeFocusSettingsObj(changes.focusAutofillSettings.newValue);
+                    if (activeTabName === 'tab-agent') refreshFocusAutofillUI();
+                }
+                if ((keys.has('aiAnswers') || keys.has('savedAnswers')) && activeTabName === 'tab-answers') {
+                    loadAnswersData();
+                }
+                if ((keys.has('applications') || keys.has('jobOrbitApplications')) && activeTabName === 'tab-kanban') {
+                    loadKanbanData();
+                }
+                if ((keys.has('qa_cache') || keys.has('ai_memory')) && activeTabName === 'tab-settings') {
+                    loadSettings();
+                }
+            }, 150);
         });
     }
 
@@ -1730,12 +1836,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        answersListContainer.innerHTML = filtered.map(item => `
-            <div class="answer-item">
+        renderChunkedFragment(answersListContainer, filtered, (item) => {
+            const div = document.createElement('div');
+            div.className = 'answer-item';
+            div.innerHTML = `
                 <span style="font-weight:600; font-size:11.5px; color:#1C1B18;">${escapeHtml(item.question)}</span>
-                <span style="font-size:11px; color:#636159; margin-top:2px; line-height:1.4;">${escapeHtml(item.answer)}</span>
-            </div>
-        `).join('');
+                <span style="font-size:11px; color:#636159; margin-top:2px; line-height:1.4;">${escapeHtml(item.answer)}</span>`;
+            return div;
+        }, 40);
     }
 
     btnSaveCustomAnswer.addEventListener('click', async () => {
@@ -1808,11 +1916,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             data.autofillProfile?.customFields || {}
         );
 
-        // One-time sanitizer purge on load (clears corrupted streetAddress dial codes, state==country, and essay boilerplate)
+        // One-time sanitizer purge ONLY when actual corrupted entries changed (never rewrite unchanged clean profiles!)
         if (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function') {
             const cleanRes = window.sanitizeProfileData(currentProfile);
             currentProfile = cleanRes.sanitized;
-            if (cleanRes.changed || data.profile_corruption_purged_v1 !== true) {
+            if (cleanRes.changed) {
                 chrome.storage.local.set({
                     autofillProfile: currentProfile,
                     userProfile: currentProfile,
@@ -2431,8 +2539,24 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
 
-    // Restore persisted Job Queue Settings on sidepanel open
-    if (chrome?.storage?.local) {
+    // Lazy-load heavy Resume & LinkedIn tab state only when user opens those tabs
+    async function loadSavedResumeState() {
+        try {
+            const data = await chrome.storage.local.get(['resumeText', 'uploadedResume']);
+            const txt = data?.resumeText || data?.uploadedResume?.text || '';
+            if (txt) {
+                currentResumeText = txt;
+                if (resumeTextInput) resumeTextInput.value = txt;
+                if (data?.uploadedResume?.name && uploadPromptText) {
+                    uploadPromptText.textContent = `Loaded: ${data.uploadedResume.name}`;
+                    btnRemoveResume?.classList.remove('hidden');
+                }
+            }
+        } catch (e) {}
+    }
+
+    function loadLinkedInQueueSettings() {
+        if (!chrome?.storage?.local) return;
         chrome.storage.local.get(['linkedinQueueSettings'], (res) => {
             const s = res?.linkedinQueueSettings;
             if (s && typeof s === 'object') {
@@ -2603,14 +2727,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // ──────────────────────────────────────────────────────────────────────────
-    // INITIALIZATION (Parallel local hydration + non-blocking deferred tab scan)
+    // INITIALIZATION (Instant First Paint: lightweight metadata first, defer heavy hydration until after slide-in)
     // ──────────────────────────────────────────────────────────────────────────
-    await Promise.all([
-        loadCandidateProfile(),
-        loadAnswersData(),
-        loadSettings(),
-        loadFocusAutofillSettings()
-    ]);
-    setupProfileAutoSave();
-    requestAnimationFrame(() => setTimeout(() => { scanPagePerception(); refreshFocusAutofillUI(); }, 20));
+    async function loadLightweightBootState() {
+        const bootT0 = typeof performance !== 'undefined' ? performance.now() : 0;
+        try {
+            const [lightData, sessData] = await Promise.all([
+                chrome.storage.local.get(['activePersona', 'autofillProfile', 'focusAutofillSettings']),
+                (chrome.storage?.session?.get ? chrome.storage.session.get(['jobOrbitAgentState']).catch(() => ({})) : Promise.resolve({}))
+            ]);
+            currentProfile = Object.assign({}, lightData?.autofillProfile || {}, lightData?.activePersona || {});
+            if (lightData?.focusAutofillSettings) {
+                focusAutofillSettings = normalizeFocusSettingsObj(lightData.focusAutofillSettings);
+            }
+            if (sessData?.jobOrbitAgentState) {
+                updateProgressUI(sessData.jobOrbitAgentState);
+            }
+            renderFocusAutofillControls();
+            _spDebugTiming('loadLightweightBootState', bootT0, Object.keys(lightData || {}));
+        } catch (e) {}
+    }
+
+    await loadLightweightBootState();
+
+    // Defer tab scan & secondary hydration behind double rAF + 150ms yield so Brave slide-in animation completes smoothly
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        setTimeout(() => {
+            setupProfileAutoSave();
+            syncTabStateAndScan(false);
+            refreshFocusAutofillUI();
+        }, 150);
+    }));
 });

@@ -339,19 +339,17 @@ window.UnifiedAutofillButton = class {
                     align-items: center;
                     justify-content: center;
                     gap: 5px;
-                    background: rgba(255, 255, 255, 0.96);
-                    backdrop-filter: blur(12px);
-                    -webkit-backdrop-filter: blur(12px);
+                    background: rgba(255, 255, 255, 0.98);
                     padding: 5px 7px;
                     border-radius: 999px;
                     border: 1px solid #E5E2DC;
-                    box-shadow: 0 10px 28px rgba(31, 30, 29, 0.14), 0 2px 6px rgba(31, 30, 29, 0.06);
+                    box-shadow: 0 4px 12px rgba(31, 30, 29, 0.12);
                     pointer-events: auto;
                     transition: box-shadow 0.2s ease, opacity 0.2s ease;
                 }
 
                 .button-wrapper:hover {
-                    box-shadow: 0 12px 32px rgba(31, 30, 29, 0.18), 0 3px 8px rgba(31, 30, 29, 0.08);
+                    box-shadow: 0 6px 16px rgba(31, 30, 29, 0.16);
                 }
 
                 .drag-handle {
@@ -572,12 +570,11 @@ window.UnifiedAutofillButton = class {
                     align-items: center;
                     gap: 6px;
                     padding: 7px 11px;
-                    background: rgba(255, 255, 255, 0.96);
-                    backdrop-filter: blur(10px);
+                    background: rgba(255, 255, 255, 0.98);
                     border: 1px solid #E5E2DC;
                     border-radius: 999px;
                     pointer-events: auto;
-                    box-shadow: 0 8px 22px rgba(31, 30, 29, 0.14);
+                    box-shadow: 0 4px 12px rgba(31, 30, 29, 0.12);
                     cursor: pointer;
                     color: #1F1E1D;
                     font-size: 11.5px;
@@ -589,7 +586,7 @@ window.UnifiedAutofillButton = class {
                 .minimized-pill:hover {
                     border-color: #D97757;
                     transform: translateY(-1px);
-                    box-shadow: 0 10px 26px rgba(217, 119, 87, 0.22);
+                    box-shadow: 0 6px 14px rgba(217, 119, 87, 0.18);
                 }
 
                 .button-wrapper.is-minimized {

@@ -280,6 +280,8 @@ class UniversalFormScanner {
         this.registry = new WeakMap();
         this.uidMap = new Map();
         this._uidCounter = 0;
+        this._activeScanAbort = null;
+        this._inFlightScan = null;
     }
 
     /**
@@ -352,10 +354,21 @@ class UniversalFormScanner {
     }
 
     /**
-     * Visibility & enabled gate (permits 0x0 native radios/checkboxes backed by visible <label>)
+     * Visibility & enabled gate (skips getBoundingClientRect/getComputedStyle on non-interactive layout DIV/SPAN nodes)
      */
     isControlUsable(el) {
         if (!el) return false;
+
+        // Cheap tag/role guard before triggering any layout or style calculation
+        const tag = String(el.tagName || '').toUpperCase();
+        const role = String(el.getAttribute?.('role') || '').toLowerCase();
+        const isNativeFormTag = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'SPL-RADIO-GROUP';
+        const isInteractiveRole = role === 'combobox' || role === 'listbox' || role === 'radiogroup' || role === 'radio' || role === 'checkbox' || role === 'switch' || role === 'textbox' || role === 'spinbutton';
+        const isCE = el.isContentEditable === true || el.getAttribute?.('contenteditable') === 'true';
+        if (!isNativeFormTag && !isInteractiveRole && !isCE) {
+            return false;
+        }
+
         if (el.disabled === true || el.readOnly === true) return false;
         if (el.getAttribute?.('aria-disabled') === 'true' || el.getAttribute?.('readonly') !== null) return false;
         if (el.type === 'hidden' || String(el.getAttribute?.('type') || '').toLowerCase() === 'hidden') return false;
@@ -370,7 +383,7 @@ class UniversalFormScanner {
             if (extUi && (extUi.id === 'ats-unified-autofill-button' || extUi.id === 'ats-agent-ghost-overlay')) return false;
         }
 
-        const isNativeChoice = el.tagName === 'INPUT' && (el.type === 'radio' || el.type === 'checkbox');
+        const isNativeChoice = tag === 'INPUT' && (el.type === 'radio' || el.type === 'checkbox');
         if (typeof el.getBoundingClientRect === 'function') {
             const rect = el.getBoundingClientRect();
             if (!rect || rect.width === 0 || rect.height === 0) {
@@ -595,11 +608,34 @@ class UniversalFormScanner {
                     out.push(matches[i]);
                 }
             }
-            const all = typeof rootNode.querySelectorAll === 'function' ? rootNode.querySelectorAll('*') : [];
-            for (let i = 0; i < all.length; i++) {
-                const node = all[i];
-                if (node?.shadowRoot && !visited.has(node.shadowRoot)) {
-                    this._collectDeep(node.shadowRoot, selector, out, visited, depth + 1);
+            const doc = rootNode.nodeType === 9 ? rootNode : (rootNode.ownerDocument || (typeof document !== 'undefined' ? document : null));
+            const walkRoot = rootNode.body || rootNode;
+            if (doc && typeof doc.createTreeWalker === 'function' && walkRoot && typeof walkRoot === 'object' && typeof NodeFilter !== 'undefined') {
+                try {
+                    const walker = doc.createTreeWalker(walkRoot, NodeFilter.SHOW_ELEMENT);
+                    let cur = walker.currentNode;
+                    while (cur) {
+                        if (cur.shadowRoot && !visited.has(cur.shadowRoot)) {
+                            this._collectDeep(cur.shadowRoot, selector, out, visited, depth + 1);
+                        }
+                        cur = walker.nextNode();
+                    }
+                } catch (e) {
+                    const all = typeof rootNode.querySelectorAll === 'function' ? rootNode.querySelectorAll('*') : [];
+                    for (let i = 0; i < all.length; i++) {
+                        const node = all[i];
+                        if (node?.shadowRoot && !visited.has(node.shadowRoot)) {
+                            this._collectDeep(node.shadowRoot, selector, out, visited, depth + 1);
+                        }
+                    }
+                }
+            } else {
+                const all = typeof rootNode.querySelectorAll === 'function' ? rootNode.querySelectorAll('*') : [];
+                for (let i = 0; i < all.length; i++) {
+                    const node = all[i];
+                    if (node?.shadowRoot && !visited.has(node.shadowRoot)) {
+                        this._collectDeep(node.shadowRoot, selector, out, visited, depth + 1);
+                    }
                 }
             }
             const iframes = typeof rootNode.querySelectorAll === 'function' ? rootNode.querySelectorAll('iframe, frame') : [];
@@ -615,13 +651,8 @@ class UniversalFormScanner {
         return out;
     }
 
-    /**
-     * Scan DOM + Open Shadow Roots and return Element-Bound descriptors backed by WeakMap + data-agent-uid
-     */
-    scan(root = typeof document !== 'undefined' ? document : null) {
-        if (!root) return [];
-
-        const selector = [
+    _getControlSelector() {
+        return [
             'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
             'textarea',
             'select',
@@ -632,120 +663,190 @@ class UniversalFormScanner {
             '[role="switch"]',
             '[contenteditable="true"]'
         ].join(',');
+    }
 
-        const rawEls = this._collectDeep(root, selector);
+    _buildDescriptor(el, seenElements, seenRadioKeys, rawElSet) {
+        if (!el || seenElements.has(el)) return null;
+        const tagName = String(el.tagName || '').toUpperCase();
+        const role = String(el.getAttribute?.('role') || '').toLowerCase();
+
+        // Skip wrapper divs that merely enclose an interactive control (except [role="radiogroup"])
+        if (role !== 'radiogroup' && ['DIV', 'SECTION', 'FIELDSET', 'UL', 'LI', 'SPAN'].includes(tagName)) {
+            if (el.querySelector?.('input:not([type="hidden"]):not([aria-hidden="true"]), select, textarea, [contenteditable="true"]')) {
+                return null;
+            }
+        }
+
+        if (role === 'radiogroup') {
+            // Radiogroup handled via its child radios or standalone custom children
+            const children = Array.from(el.querySelectorAll?.('input[type="radio"], [role="radio"], button') || []);
+            if (children.length > 0 && children.some(c => rawElSet.has(c))) {
+                return null;
+            }
+        }
+
+        if (!this.isControlUsable(el)) return null;
+
+        // Deduplicate radio groups cleanly by name or enclosing radiogroup
+        const isRadio = el.type === 'radio' || role === 'radio';
+        if (isRadio) {
+            const groupEl = el.closest?.('[role="radiogroup"], fieldset, spl-radio-group');
+            const key = el.name ? `name:${el.name}` : (groupEl ? groupEl : el);
+            if (seenRadioKeys.has(key)) return null;
+            seenRadioKeys.add(key);
+        }
+
+        seenElements.add(el);
+
+        const existingUid = el.getAttribute?.('data-agent-uid') || el.getAttribute?.('data-agent-id');
+        const uid = existingUid || `agent-uid-${++this._uidCounter}-${Math.random().toString(36).slice(2, 6)}`;
+        if (typeof el.setAttribute === 'function') {
+            try {
+                el.setAttribute('data-agent-uid', uid);
+                if (!el.getAttribute('data-agent-id')) el.setAttribute('data-agent-id', uid);
+            } catch (e) {}
+        }
+
+        const isCombobox = this.isSearchableCombobox(el);
+        let accessibleName = '';
+        if (isRadio) {
+            const rgContainer = typeof el.closest === 'function' ? el.closest('[role="radiogroup"], fieldset, spl-radio-group, .form-group, .field, [role="listitem"], [data-automation-id="questionItem"]') : null;
+            if (rgContainer) {
+                const rgAria = this._cleanLabel(rgContainer.getAttribute?.('aria-label') || '');
+                const rgHead = rgContainer.querySelector?.('legend, [role="heading"], h1, h2, h3, h4, [data-automation-id="questionTitle"], .fb-dash-form-element__label, [class*="question" i], [class*="label" i]');
+                const rgHeadTxt = (rgHead && rgHead !== el && !rgHead.contains?.(el)) ? this._cleanLabel(rgHead.textContent || '') : '';
+                accessibleName = (rgHeadTxt && !this._isGenericPlaceholder(rgHeadTxt)) ? rgHeadTxt : rgAria;
+            }
+        }
+        if (!accessibleName) {
+            accessibleName = this.computeAccessibleName(el);
+        }
+        const autocomplete = String(el.getAttribute?.('autocomplete') || '').trim().toLowerCase();
+        const rawType = tagName === 'SELECT'
+            ? 'select'
+            : (tagName === 'TEXTAREA'
+                ? 'textarea'
+                : (isCombobox
+                    ? 'custom-select'
+                    : (role === 'radio' ? 'radio' : ((role === 'checkbox' || role === 'switch') ? 'checkbox' : (el.type || 'text').toLowerCase()))));
+
+        const required = Boolean(
+            el.required ||
+            el.hasAttribute?.('required') ||
+            el.getAttribute?.('aria-required') === 'true' ||
+            accessibleName.includes('*') ||
+            /\brequired\b/i.test(accessibleName)
+        );
+
+        let options = [];
+        if (tagName === 'SELECT' && el.options) {
+            options = Array.from(el.options).map(o => ({
+                value: o.value,
+                label: String(o.textContent || o.text || '').trim(),
+                selected: Boolean(o.selected)
+            })).filter(o => o.label);
+        }
+
+        const descriptor = {
+            uid,
+            agentId: uid,
+            id: el.id || '',
+            name: el.name || '',
+            elementRef: el,
+            element: el,
+            accessibleName,
+            label: accessibleName,
+            tagName,
+            inputType: rawType,
+            type: rawType,
+            autocomplete,
+            placeholder: el.placeholder || '',
+            ariaLabel: el.getAttribute?.('aria-label') || '',
+            required,
+            isCombobox,
+            options
+        };
+
+        this.registry.set(el, descriptor);
+        this.uidMap.set(uid, el);
+        return descriptor;
+    }
+
+    /**
+     * Scan DOM + Open Shadow Roots synchronously and return Element-Bound descriptors backed by WeakMap + data-agent-uid
+     */
+    scan(root = typeof document !== 'undefined' ? document : null) {
+        if (!root) return [];
+
+        const rawEls = this._collectDeep(root, this._getControlSelector());
+        const rawElSet = new Set(rawEls);
         const descriptors = [];
         const seenElements = new Set();
         const seenRadioKeys = new Set();
 
         for (const el of rawEls) {
-            if (!el || seenElements.has(el)) continue;
-            const tagName = String(el.tagName || '').toUpperCase();
-            const role = String(el.getAttribute?.('role') || '').toLowerCase();
-
-            // Skip wrapper divs that merely enclose an interactive control (except [role="radiogroup"])
-            if (role !== 'radiogroup' && ['DIV', 'SECTION', 'FIELDSET', 'UL', 'LI', 'SPAN'].includes(tagName)) {
-                if (el.querySelector?.('input:not([type="hidden"]):not([aria-hidden="true"]), select, textarea, [contenteditable="true"]')) {
-                    continue;
-                }
-            }
-
-            if (role === 'radiogroup') {
-                // Radiogroup handled via its child radios or standalone custom children
-                const children = Array.from(el.querySelectorAll?.('input[type="radio"], [role="radio"], button') || []);
-                if (children.length > 0 && children.some(c => rawEls.includes(c))) {
-                    continue;
-                }
-            }
-
-            if (!this.isControlUsable(el)) continue;
-
-            // Deduplicate radio groups cleanly by name or enclosing radiogroup
-            const isRadio = el.type === 'radio' || role === 'radio';
-            if (isRadio) {
-                const groupEl = el.closest?.('[role="radiogroup"], fieldset, spl-radio-group');
-                const key = el.name ? `name:${el.name}` : (groupEl ? groupEl : el);
-                if (seenRadioKeys.has(key)) continue;
-                seenRadioKeys.add(key);
-            }
-
-            seenElements.add(el);
-
-            const existingUid = el.getAttribute?.('data-agent-uid') || el.getAttribute?.('data-agent-id');
-            const uid = existingUid || `agent-uid-${++this._uidCounter}-${Math.random().toString(36).slice(2, 6)}`;
-            if (typeof el.setAttribute === 'function') {
-                try {
-                    el.setAttribute('data-agent-uid', uid);
-                    if (!el.getAttribute('data-agent-id')) el.setAttribute('data-agent-id', uid);
-                } catch (e) {}
-            }
-
-            const isCombobox = this.isSearchableCombobox(el);
-            let accessibleName = '';
-            if (isRadio) {
-                const rgContainer = typeof el.closest === 'function' ? el.closest('[role="radiogroup"], fieldset, spl-radio-group, .form-group, .field, [role="listitem"], [data-automation-id="questionItem"]') : null;
-                if (rgContainer) {
-                    const rgAria = this._cleanLabel(rgContainer.getAttribute?.('aria-label') || '');
-                    const rgHead = rgContainer.querySelector?.('legend, [role="heading"], h1, h2, h3, h4, [data-automation-id="questionTitle"], .fb-dash-form-element__label, [class*="question" i], [class*="label" i]');
-                    const rgHeadTxt = (rgHead && rgHead !== el && !rgHead.contains?.(el)) ? this._cleanLabel(rgHead.textContent || '') : '';
-                    accessibleName = (rgHeadTxt && !this._isGenericPlaceholder(rgHeadTxt)) ? rgHeadTxt : rgAria;
-                }
-            }
-            if (!accessibleName) {
-                accessibleName = this.computeAccessibleName(el);
-            }
-            const autocomplete = String(el.getAttribute?.('autocomplete') || '').trim().toLowerCase();
-            const rawType = tagName === 'SELECT'
-                ? 'select'
-                : (tagName === 'TEXTAREA'
-                    ? 'textarea'
-                    : (isCombobox
-                        ? 'custom-select'
-                        : (role === 'radio' ? 'radio' : ((role === 'checkbox' || role === 'switch') ? 'checkbox' : (el.type || 'text').toLowerCase()))));
-
-            const required = Boolean(
-                el.required ||
-                el.hasAttribute?.('required') ||
-                el.getAttribute?.('aria-required') === 'true' ||
-                accessibleName.includes('*') ||
-                /\brequired\b/i.test(accessibleName)
-            );
-
-            let options = [];
-            if (tagName === 'SELECT' && el.options) {
-                options = Array.from(el.options).map(o => ({
-                    value: o.value,
-                    label: String(o.textContent || o.text || '').trim(),
-                    selected: Boolean(o.selected)
-                })).filter(o => o.label);
-            }
-
-            const descriptor = {
-                uid,
-                agentId: uid,
-                id: el.id || '',
-                name: el.name || '',
-                elementRef: el,
-                element: el,
-                accessibleName,
-                label: accessibleName,
-                tagName,
-                inputType: rawType,
-                type: rawType,
-                autocomplete,
-                placeholder: el.placeholder || '',
-                ariaLabel: el.getAttribute?.('aria-label') || '',
-                required,
-                isCombobox,
-                options
-            };
-
-            this.registry.set(el, descriptor);
-            this.uidMap.set(uid, el);
-            descriptors.push(descriptor);
+            const desc = this._buildDescriptor(el, seenElements, seenRadioKeys, rawElSet);
+            if (desc) descriptors.push(desc);
         }
 
         return descriptors;
+    }
+
+    /**
+     * Time-sliced async scan with 40-node chunking (>12ms yields) and AbortController cancellation
+     */
+    async scanAsync(root = typeof document !== 'undefined' ? document : null, options = {}) {
+        if (!root) return [];
+
+        if (this._activeScanAbort) {
+            try { this._activeScanAbort.abort(); } catch (e) {}
+        }
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        this._activeScanAbort = controller;
+        const signal = options.signal || controller?.signal;
+
+        const runTask = async () => {
+            const perf = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                ? () => performance.now()
+                : () => Date.now();
+            const tStart = perf();
+            const CHUNK_SIZE = Number.isFinite(options.chunkSize) ? options.chunkSize : 40;
+            const YIELD_BUDGET_MS = Number.isFinite(options.budgetMs) ? options.budgetMs : 12;
+
+            const rawEls = this._collectDeep(root, this._getControlSelector());
+            if (signal?.aborted) return [];
+
+            const rawElSet = new Set(rawEls);
+            const descriptors = [];
+            const seenElements = new Set();
+            const seenRadioKeys = new Set();
+
+            let chunkStart = perf();
+            for (let i = 0; i < rawEls.length; i++) {
+                if (signal?.aborted) return [];
+                const desc = this._buildDescriptor(rawEls[i], seenElements, seenRadioKeys, rawElSet);
+                if (desc) descriptors.push(desc);
+
+                if ((i + 1) % CHUNK_SIZE === 0 && (perf() - chunkStart) >= YIELD_BUDGET_MS) {
+                    if (typeof options.onYield === 'function') options.onYield(i + 1, rawEls.length);
+                    await new Promise((r) => setTimeout(r, 0));
+                    if (signal?.aborted) return [];
+                    chunkStart = perf();
+                }
+            }
+
+            if (typeof globalThis !== 'undefined' && globalThis.__JOB_ORBIT_DEBUG_TIMING) {
+                console.debug(`[UniversalFormScanner] scanAsync: ${rawEls.length} candidates -> ${descriptors.length} controls in ${(perf() - tStart).toFixed(1)}ms`);
+            }
+            return descriptors;
+        };
+
+        const promise = runTask().finally(() => {
+            if (this._activeScanAbort === controller) this._activeScanAbort = null;
+            if (this._inFlightScan === promise) this._inFlightScan = null;
+        });
+        this._inFlightScan = promise;
+        return promise;
     }
 
     getDescriptor(el) {

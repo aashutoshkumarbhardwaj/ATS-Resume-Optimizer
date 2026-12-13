@@ -75,6 +75,11 @@ class PersonalAgentBrain {
      * Uses targeted storage reads to minimize memory footprint and latency.
      */
     async init() {
+        const _perf = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+            ? () => performance.now()
+            : () => Date.now();
+        const _debugTiming = typeof globalThis !== 'undefined' && Boolean(globalThis.__JOB_ORBIT_DEBUG_TIMING);
+        const _tInitStart = _debugTiming ? _perf() : 0;
         try {
             const targetKeys = [
                 'jobOrbitSession', 'jobOrbitSyncData', 'autofillProfile',
@@ -89,6 +94,7 @@ class PersonalAgentBrain {
             ];
 
             // Step 1: Read targeted keys from local storage
+            const _tLocalStart = _debugTiming ? _perf() : 0;
             const localData = await new Promise(resolve => {
                 if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
                     chrome.storage.local.get(targetKeys, resolve);
@@ -96,6 +102,13 @@ class PersonalAgentBrain {
                     resolve({});
                 }
             });
+            if (_debugTiming) {
+                const keySizes = {};
+                for (const k of Object.keys(localData || {})) {
+                    try { keySizes[k] = JSON.stringify(localData[k]).length; } catch (e) { keySizes[k] = -1; }
+                }
+                console.debug(`[PersonalAgentBrain] storage.local.get(${targetKeys.length} keys) took ${(_perf() - _tLocalStart).toFixed(1)}ms`, keySizes);
+            }
 
             // Step 2: Read targeted sync storage
             const syncData = await new Promise(resolve => {
@@ -197,9 +210,9 @@ class PersonalAgentBrain {
                     dirtyPatch.jobOrbitSyncData = localData.jobOrbitSyncData;
                     mutatedStorage = true;
                 }
-                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === 'function') {
+                if (mutatedStorage && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === 'function') {
                     try {
-                        chrome.storage.local.set(mutatedStorage ? dirtyPatch : { strict_evidence_cleanup_v1: true, profile_corruption_purged_v1: true });
+                        chrome.storage.local.set(dirtyPatch);
                     } catch (e) {}
                 }
             }
@@ -491,6 +504,9 @@ class PersonalAgentBrain {
 
             this.authToken = session.extensionToken || localData.jobOrbitAuth?.extensionToken || syncData.jobOrbitAuth?.extensionToken || null;
             this.isInitialized = true;
+            if (_debugTiming) {
+                console.debug(`[PersonalAgentBrain] init() completed in ${(_perf() - _tInitStart).toFixed(1)}ms`);
+            }
             console.log('[PersonalAgentBrain] 🧠 Brain initialized with consolidated database profile:', {
                 name: this.profile.full_name,
                 email: this.profile.email,

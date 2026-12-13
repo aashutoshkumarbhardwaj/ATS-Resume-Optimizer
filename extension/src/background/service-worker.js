@@ -155,17 +155,44 @@ const SW_CONTENT_SCRIPT_FILES = [
     'src/contentScript/content-script.js'
 ];
 
+function _swDebugTiming(label, startMs, extra = null) {
+    if (!globalThis.__JOB_ORBIT_DEBUG_TIMING || typeof performance === 'undefined') return;
+    const elapsed = Math.round((performance.now() - startMs) * 100) / 100;
+    console.log(`[ServiceWorker][Perf] ${label}: ${elapsed}ms`, extra || '');
+}
+
 function isInjectableWebUrl(url = '') {
-    return /^https?:\/\//i.test(String(url || ''));
+    const u = String(url || '').trim();
+    if (!u || /^(chrome|brave|edge|about|devtools|view-source|chrome-extension):/i.test(u)) return false;
+    return /^https?:\/\//i.test(u);
+}
+
+async function isTabReadyFast(tabId) {
+    if (!tabId || !chrome.scripting?.executeScript) return false;
+    try {
+        const res = await chrome.scripting.executeScript({
+            target: { tabId, allFrames: false },
+            func: () => Boolean(window.__atsContentScriptReady)
+        });
+        return Boolean(Array.isArray(res) && res[0]?.result === true);
+    } catch (e) {
+        return false;
+    }
 }
 
 async function injectContentScriptsIntoTab(tabId) {
     if (!tabId || typeof chrome === 'undefined' || !chrome.scripting?.executeScript) return false;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     try {
+        if (await isTabReadyFast(tabId)) {
+            _swDebugTiming(`skipAlreadyReady(tab=${tabId})`, t0);
+            return true;
+        }
         await chrome.scripting.executeScript({
             target: { tabId, allFrames: true },
             files: SW_CONTENT_SCRIPT_FILES
         });
+        _swDebugTiming(`executeScript(tab=${tabId})`, t0);
         return true;
     } catch (err) {
         return false;
@@ -180,14 +207,17 @@ async function reinjectAllOpenTabs() {
                 chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }, (res) => resolve(Array.isArray(res) ? res : []));
             } catch (e) { resolve([]); }
         });
-        // Prioritize active tab immediately; stagger non-discarded background tabs cleanly to avoid startup hang
+        // Prioritize active tab first; stagger background tabs >= 250ms apart to avoid freezing Brave/Chrome
         const sorted = [...tabs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
         let injectedCount = 0;
-        for (const tab of sorted) {
+        for (let idx = 0; idx < sorted.length; idx++) {
+            const tab = sorted[idx];
             if (!tab?.id || tab.discarded || !isInjectableWebUrl(tab.url)) continue;
+            if (idx > 0) {
+                await new Promise((r) => setTimeout(r, 260));
+            }
             const ok = await injectContentScriptsIntoTab(tab.id);
             if (ok) injectedCount++;
-            await new Promise((r) => setTimeout(r, tab.active ? 0 : 80));
         }
         return injectedCount;
     } catch (e) {
@@ -227,15 +257,24 @@ async function ensureTabContentScriptReady(tabId) {
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onInstalled) {
-    chrome.runtime.onInstalled.addListener(() => {
+    chrome.runtime.onInstalled.addListener((details) => {
+        if (details?.reason === 'install') {
+            console.log('Extension installed!');
+            chrome.tabs.create({ url: 'src/popup/popup.html' });
+        } else if (details?.reason === 'update') {
+            console.log('Extension updated!');
+        }
         configureSidePanelBehavior();
-        reinjectAllOpenTabs();
+        setTimeout(() => { reinjectAllOpenTabs(); }, 300);
     });
 }
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup) {
     chrome.runtime.onStartup.addListener(() => {
         configureSidePanelBehavior();
-        reinjectAllOpenTabs();
+        if (typeof syncPendingApplications === 'function') {
+            try { syncPendingApplications(); } catch (e) {}
+        }
+        setTimeout(() => { reinjectAllOpenTabs(); }, 500);
     });
 }
 
@@ -362,18 +401,23 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
 // Also listen for synchronous UI triggers (OPEN_SIDE_PANEL) & internal auth callbacks
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request && request.type === 'OPEN_SIDE_PANEL') {
-        // Call chrome.sidePanel.open synchronously BEFORE any await to preserve user-gesture token
+        // Call chrome.sidePanel.open immediately as the first statement with zero preceding await/IO
+        const openStart = typeof performance !== 'undefined' ? performance.now() : 0;
         const tabId = sender?.tab?.id || request.tabId;
         const windowId = sender?.tab?.windowId || request.windowId;
         try {
             if (typeof chrome !== 'undefined' && chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
                 if (tabId) {
-                    chrome.sidePanel.open({ tabId }).catch((err) => {
+                    chrome.sidePanel.open({ tabId }).then(() => {
+                        _swDebugTiming('sidePanel.open(tabId)', openStart);
+                    }).catch((err) => {
                         if (windowId) chrome.sidePanel.open({ windowId }).catch(() => {});
                         else console.warn('[ServiceWorker] sidePanel.open note:', err?.message);
                     });
                 } else if (windowId) {
-                    chrome.sidePanel.open({ windowId }).catch(() => {});
+                    chrome.sidePanel.open({ windowId }).then(() => {
+                        _swDebugTiming('sidePanel.open(windowId)', openStart);
+                    }).catch(() => {});
                 }
             }
         } catch (err) {
@@ -1169,35 +1213,7 @@ function getAuthStatus(sendResponse) {
     });
 }
 
-// Listen for extension installation/update
-chrome.runtime.onInstalled.addListener((details) => {
-    if (details.reason === 'install') {
-        console.log('Extension installed!');
-        // Open welcome page
-        chrome.tabs.create({ url: 'src/popup/popup.html' });
-    }
-    if (details.reason === 'update') {
-        console.log('Extension updated!');
-    }
-
-    // Inject content script into existing tabs once upon installation or update
-    chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }, (tabs) => {
-        for (const tab of tabs) {
-            if (tab.id && tab.url && !tab.url.startsWith('chrome://') && !tab.url.startsWith('chrome-extension://')) {
-                chrome.scripting.executeScript({
-                    target: { tabId: tab.id },
-                    files: ['src/contentScript/content-script.js']
-                }).catch(err => console.log('Could not inject script into existing tab:', tab.id, err));
-            }
-        }
-    });
-});
-
-// Store extension data
-chrome.runtime.onStartup.addListener(() => {
-    console.log('Chrome started');
-    syncPendingApplications();
-});
+// Legacy install/startup injection consolidated into top-level listeners above for staggered idle injection
 
 // ============================================================================
 // INITIALIZE TOKEN REFRESH SCHEDULER AND STORAGE CLEANUP

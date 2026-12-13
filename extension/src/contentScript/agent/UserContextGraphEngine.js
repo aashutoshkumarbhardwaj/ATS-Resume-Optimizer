@@ -123,9 +123,9 @@
                     this.graph = this.deepMergeGraph(this.graph, localData[this.storageKey]);
                 }
 
-                // 2. Ingest seed profile if available
+                // 2. Ingest seed profile if available (in-memory hydration; avoid redundant startup storage writes)
                 if (seedProfile && Object.keys(seedProfile).length > 0) {
-                    this.updateFromProfile(seedProfile);
+                    this.updateFromProfile(seedProfile, { skipPersist: true });
                 }
 
                 // 3. Ingest seed memory items
@@ -134,13 +134,13 @@
                         const q = item.question || item.q || '';
                         const a = item.answer || item.a || '';
                         if (q && a) {
-                            this.recordQA(q, a, null, { source: 'seed' });
+                            this.recordQA(q, a, null, { source: 'seed', skipPersist: true });
                         }
                     }
                 }
 
                 // 3.5. Ensure canonical standardized Q&A coverage
-                this.seedCanonicalQuestions();
+                this.seedCanonicalQuestions({ skipPersist: true });
 
                 this.isInitialized = true;
                 console.log('[UserContextGraph] 🌐 Context Graph initialized for user:', this.graph.meta.profileName || this.userId);
@@ -157,7 +157,7 @@
             } catch (error) {
                 console.error('[UserContextGraph] ❌ Initialization error:', error);
                 // 3.5. Ensure canonical standardized Q&A coverage
-                this.seedCanonicalQuestions();
+                this.seedCanonicalQuestions({ skipPersist: true });
 
                 this.isInitialized = true;
                 return this.graph;
@@ -167,7 +167,7 @@
         /**
          * Update identity and professional nodes from a raw profile object
          */
-        updateFromProfile(profile = {}) {
+        updateFromProfile(profile = {}, options = {}) {
             if (!profile) return;
             const sanitizer = (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function')
                 ? window.sanitizeProfileData
@@ -268,14 +268,16 @@
                 this.addSkills(rawSkills);
             }
 
-            this.touch();
-            this.persistLocally();
+            if (!options?.skipPersist) {
+                this.touch();
+                this.persistLocally();
+            }
         }
 
         /**
          * Seed standardized canonical question answers so all users have identical comprehensive Q&A coverage
          */
-        seedCanonicalQuestions() {
+        seedCanonicalQuestions(options = {}) {
             const canonicalSet = [
                 {
                     canonicalIntent: 'about_you',
@@ -328,7 +330,8 @@
                     this.recordQA(item.question, item.answer, item.canonicalIntent, {
                         source: 'canonical_seed',
                         confidence: 0.4,
-                        isPlaceholderSeed: true
+                        isPlaceholderSeed: true,
+                        skipPersist: Boolean(options?.skipPersist)
                     });
                 }
             }
@@ -367,7 +370,9 @@
                 existing.occurrenceCount = (existing.occurrenceCount || 1) + 1;
                 existing.lastUsed = new Date().toISOString();
                 if (canonicalIntent) existing.canonicalIntent = canonicalIntent;
-                Object.assign(existing, metadata);
+                const cleanMeta = { ...metadata };
+                delete cleanMeta.skipPersist;
+                Object.assign(existing, cleanMeta);
             } else {
                 this.graph.nodes.qaGraph.push({
                     id: 'qa_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
@@ -382,8 +387,10 @@
                 });
             }
 
-            this.touch();
-            this.persistLocally();
+            if (!metadata?.skipPersist) {
+                this.touch();
+                this.persistLocally();
+            }
         }
 
         /**
