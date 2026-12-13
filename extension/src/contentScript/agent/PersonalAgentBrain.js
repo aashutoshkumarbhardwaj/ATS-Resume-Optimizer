@@ -773,7 +773,7 @@ class PersonalAgentBrain {
             'first_name', 'middle_name', 'last_name', 'full_name',
             'email', 'phone', 'country_code',
             'address', 'address_line_2', 'city', 'state', 'zip', 'country', 'present_location', 'preferred_location',
-            'linkedin', 'github', 'portfolio', 'twitter', 'social_other', 'social_network', 'resume_upload', 'resume_url',
+            'linkedin', 'linkedin_url', 'github', 'github_url', 'gitlab', 'gitlab_url', 'portfolio', 'portfolio_url', 'twitter', 'twitter_url', 'generic_url', 'social_other', 'social_network', 'resume_upload', 'resume_url',
             'current_company', 'previous_company', 'current_title', 'ex_employee',
             'years_of_experience', 'relevant_experience', 'skills', 'certifications', 'languages',
             'expected_salary', 'current_salary', 'notice_period', 'earliest_date', 'start_date_preference',
@@ -783,7 +783,7 @@ class PersonalAgentBrain {
             'reference_name', 'reference_email', 'reference_phone', 'reference_company', 'reference_relationship'
         ]);
 
-        const explicitFactualRegex = /\b(first\s*name|middle\s*name|last\s*name|full\s*name|legal\s*name|e-?mail|phone|mobile|country\s*code|dial\s*code|present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|\baddress\b|zip|postal|pin\s*code|linkedin|github|twitter|\bx\b.*profile|portfolio|website|other\s*social|social\s*network|social\s*profile|social\s*media|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)|hourly\s*rate|notice\s*period|earliest\s*(?:start\s*)?date|start\s*date(?:\s*month|\s*year)?|end\s*date(?:\s*month|\s*year)?|joining\s*date|how\s*soon|cgpa|gpa|percentage|marks|graduation\s*year|grad\s*year|passing\s*year|completion\s*year|degree|university|college|school|discipline|field\s*of\s*study|branch|major|speciali[sz]ation|applicant\s*privacy|privacy\s*policy|certif(?:ication|ied)|license|passport|pan\s*(?:card|number)?|aadhaar|roll\s*no|enrollment|gender|sex|ethnicity|veteran|disability|authorized\s*to\s*work|legal.*work|eligib(?:le|ility)|require.*sponsorship|visa\s*sponsorship|ever\s*worked\s*for|former\s*employee|essential\s*functions|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing)|years?\s*(?:of\s*)?(?:work\s*)?experience|yoe|if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|have\s*you\s*ever|do\s*you\s*(?:have|hold|possess|currently)|are\s*you\s*(?:willing|able|open|authorized|eligible|over\s*18))\b/i;
+        const explicitFactualRegex = /\b(first\s*name|middle\s*name|last\s*name|full\s*name|legal\s*name|e-?mail|phone|mobile|country\s*code|dial\s*code|present\s*location|current\s*location|your\s*location|\blocation\b|\bcity\b|\bstate\b|\bcountry\b|\baddress\b|zip|postal|pin\s*code|linkedin|github|gitlab|twitter|\bx\b.*profile|portfolio|website|\burl\b|profile\s*url|additional\s*link|other\s*url|\blink\b|other\s*social|social\s*network|social\s*profile|social\s*media|(?:current|expected|desired|present|annual|base|monthly)?\s*(?:salary|ctc|compensation|remuneration|stipend|package)|hourly\s*rate|notice\s*period|earliest\s*(?:start\s*)?date|start\s*date(?:\s*month|\s*year)?|end\s*date(?:\s*month|\s*year)?|joining\s*date|how\s*soon|cgpa|gpa|percentage|marks|graduation\s*year|grad\s*year|passing\s*year|completion\s*year|degree|university|college|school|discipline|field\s*of\s*study|branch|major|speciali[sz]ation|applicant\s*privacy|privacy\s*policy|certif(?:ication|ied)|license|passport|pan\s*(?:card|number)?|aadhaar|roll\s*no|enrollment|gender|sex|ethnicity|veteran|disability|authorized\s*to\s*work|legal.*work|eligib(?:le|ility)|require.*sponsorship|visa\s*sponsorship|ever\s*worked\s*for|former\s*employee|essential\s*functions|how\s*many\s*(?:years|months)|how\s*long\s*(?:have\s*you\s*been|did\s*you|have\s*you\s*worked|coding|programming|developing)|years?\s*(?:of\s*)?(?:work\s*)?experience|yoe|if\s*not\s*(?:type|enter|write)?\s*n\/?a|suggest\s*you\s*apply|if\s*yes\s*(?:to\s*(?:the\s*)?above|please\s*provide)|have\s*you\s*ever|do\s*you\s*(?:have|hold|possess|currently)|are\s*you\s*(?:willing|able|open|authorized|eligible|over\s*18))\b/i;
 
         const explicitBehavioralRegex = /\b(why\s*(?:do\s*you\s*want|are\s*you\s*interested|this\s*company|join|our\s*company|should\s*we\s*hire|apply|here)|tell\s*(?:us|me)\s*about\s*(?:yourself|a\s*time|a\s*project|an\s*achievement|a\s*challenge)|describe\s*(?:a|your|an)|elaborate|explain\s*(?:your|why|how)|how\s+(?:have|did|would|do)\s+you\s+(?:use|used|apply|build|built|design|architect|implement|handle|solve)|what\s*makes\s*you\s*(?:a\s*)?(?:good|great)\s*fit|what\s*(?:excites|attracts|motivates)\s*you|cover\s*letter|career\s*goals?|strengths?|weaknesses?|greatest\s*achievement|biggest\s*challenge|proud\s*of|summary\s*of\s*qualifications)\b/i;
 
@@ -1440,15 +1440,19 @@ Exact replacement value:`;
         // 6. Social / URL field strict guard: require valid URL or @handle and reject already-used URLs on the page
         //    (Skip URL syntax enforcement when the field is a radio/choice group whose valid options are Yes/No/categorical)
         const isSocialOrUrlField = !isChoiceWithOptions && (
-            ['social_other', 'social_network', 'linkedin', 'github', 'twitter', 'portfolio'].includes(intent) ||
-            /\b(social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|twitter|portfolio|website)\b/i.test(label) ||
-            fieldData.type === 'url'
+            ['social_other', 'social_network', 'linkedin', 'linkedin_url', 'github', 'github_url', 'gitlab', 'gitlab_url', 'twitter', 'twitter_url', 'portfolio', 'portfolio_url', 'generic_url'].includes(intent) ||
+            (/\b(social\s*network|social\s*media|social\s*profile|other\s*social|linkedin|github|gitlab|twitter|portfolio|website|\burl\b|profile\s*url|additional\s*link|other\s*url)\b/i.test(label) && !/\bemail\b/i.test(label)) ||
+            fieldData.type === 'url' ||
+            fieldData.inputType === 'url' ||
+            String(fieldData.autocomplete || '').toLowerCase() === 'url'
         );
         if (isSocialOrUrlField) {
-            if (!/^(https?:\/\/|www\.|@)/i.test(str)) {
+            const isAtHandle = /^@[a-z0-9_.-]{2,}$/i.test(str);
+            const isValidUrl = /^(?:https?:\/\/|www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(str);
+            if (!isAtHandle && !isValidUrl) {
                 return false;
             }
-            if (str.length > 150 || /\s/.test(str)) {
+            if (str.length > 180 || /\s/.test(str)) {
                 return false;
             }
             const normUrl = str.toLowerCase().replace(/\/+$/, '');
@@ -1506,34 +1510,176 @@ Exact replacement value:`;
     }
 
     /**
+     * Normalize URLs and valid bare domains (e.g. "github.com/user" or "example.dev" -> "https://..."),
+     * while returning null for plain words without a valid domain dot (e.g. "Male").
+     */
+    normalizeCandidateUrl(raw) {
+        if (!raw || typeof raw !== 'string') return null;
+        let url = raw.trim().replace(/[),.;]+$/, '');
+        if (!url || /\s/.test(url)) return null;
+        // Reject emails masquerading as bare domains
+        if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(url) && !url.startsWith('http')) return null;
+
+        if (/^@[a-z0-9_.-]{2,}$/i.test(url)) return url;
+        if (/^https?:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(url)) return url;
+        if (/^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(url)) return `https://${url}`;
+        if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/[^\s]*)?$/i.test(url)) {
+            return `https://${url}`;
+        }
+        return null;
+    }
+
+    /**
+     * Unified URL & Social Profile Pool combining Active Persona and extracted resume hyperlinks.
+     */
+    getCandidateLinks(profile = this.profile, resumeData = this.resumeData, resumeText = this.resumeText) {
+        const p = profile || {};
+        const rd = (resumeData && typeof resumeData === 'object') ? resumeData : {};
+        const pickFirstValid = (vals = []) => {
+            for (const v of vals) {
+                const n = this.normalizeCandidateUrl(v);
+                if (n) return n;
+            }
+            return null;
+        };
+
+        const rawResumeLinks = [
+            ...(Array.isArray(rd.links) ? rd.links : []),
+            ...(Array.isArray(rd.hyperlinks) ? rd.hyperlinks : []),
+            ...(Array.isArray(rd.urls) ? rd.urls : [])
+        ];
+        if (typeof resumeText === 'string' && resumeText) {
+            const urlMatches = resumeText.match(/(?:https?:\/\/|www\.)[^\s,;<>)"']+/gi) || [];
+            const domainMatches = resumeText.match(/\b(?:linkedin\.com\/in\/|github\.com\/|gitlab\.com\/|twitter\.com\/|x\.com\/)[a-zA-Z0-9_\-\/.]+/gi) || [];
+            rawResumeLinks.push(...urlMatches, ...domainMatches);
+        }
+
+        const normResumeLinks = [];
+        for (const r of rawResumeLinks) {
+            const n = this.normalizeCandidateUrl(r);
+            if (n) normResumeLinks.push(n);
+        }
+
+        const portfolio = pickFirstValid([
+            p.portfolio, p.portfolioUrl, p.portfolio_url, p.website, p.websiteUrl, p.website_url,
+            p.personalWebsite, p.personalSite, p['Portfolio'], p['Website'],
+            rd.portfolio, rd.website, rd.portfolioUrl,
+            ...normResumeLinks.filter(u => !/linkedin\.com|github\.com|gitlab\.com|twitter\.com|x\.com/i.test(u))
+        ]);
+        const linkedin = pickFirstValid([
+            p.linkedin, p.linkedIn, p.linkedinUrl, p.linkedin_url, p['LinkedIn Profile'], p['LinkedIn'],
+            rd.linkedin, rd.linkedinUrl,
+            ...normResumeLinks.filter(u => /linkedin\.com\/(?:in|pub)\//i.test(u))
+        ]);
+        const github = pickFirstValid([
+            p.github, p.gitHub, p.githubUrl, p.github_url, p.githubProfile, p.github_profile,
+            p['GitHub Profile'], p['GitHub URL'], p['GitHub'],
+            rd.github, rd.githubUrl,
+            ...normResumeLinks.filter(u => /github\.com\//i.test(u))
+        ]);
+        const twitter = pickFirstValid([
+            p.twitter, p.twitterUrl, p.twitter_url, p.xUrl, p.x_url, p.x, p['Twitter'], p['X URL'],
+            rd.twitter, rd.twitterUrl,
+            ...normResumeLinks.filter(u => /(?:twitter\.com|x\.com)\//i.test(u))
+        ]);
+        const gitlab = pickFirstValid([
+            p.gitlab, p.gitlabUrl, p.gitlab_url, rd.gitlab,
+            ...normResumeLinks.filter(u => /gitlab\.com\//i.test(u))
+        ]);
+        const other = pickFirstValid([
+            this.getProfileVal('Other social network', 'social_other', 'socialNetwork', 'Social Profile'),
+            ...normResumeLinks
+        ]);
+
+        const orderedUnique = [];
+        const seen = new Set();
+        const pushUnique = (category, label, url) => {
+            const normUrl = this.normalizeCandidateUrl(url);
+            if (!normUrl) return;
+            const key = normUrl.toLowerCase().replace(/\/+$/, '');
+            if (seen.has(key)) return;
+            seen.add(key);
+            orderedUnique.push({ category, label, url: normUrl });
+        };
+
+        pushUnique('portfolio', 'Portfolio', portfolio);
+        pushUnique('linkedin', 'LinkedIn', linkedin);
+        pushUnique('github', 'GitHub', github);
+        pushUnique('twitter', 'X', twitter);
+        pushUnique('gitlab', 'GitLab', gitlab);
+        pushUnique('other', 'Link', other);
+        for (const extra of normResumeLinks) {
+            pushUnique('resume_link', 'Resume Link', extra);
+        }
+
+        return {
+            portfolio,
+            linkedin,
+            github,
+            twitter,
+            gitlab,
+            other,
+            all: orderedUnique
+        };
+    }
+
+    /**
+     * Quick-switch list for inline URL field switcher pill (Portfolio | LinkedIn | GitHub | X)
+     */
+    getQuickSwitchLinks() {
+        const pool = this.getCandidateLinks();
+        const items = [];
+        const add = (category, label, url) => {
+            if (!url) return;
+            const norm = url.toLowerCase().replace(/\/+$/, '');
+            if (!items.some(i => i.url.toLowerCase().replace(/\/+$/, '') === norm)) {
+                items.push({ category, label, url });
+            }
+        };
+        add('portfolio', 'Portfolio', pool.portfolio);
+        add('linkedin', 'LinkedIn', pool.linkedin);
+        add('github', 'GitHub', pool.github);
+        add('twitter', 'X', pool.twitter);
+        return items;
+    }
+
+    /**
+     * Resolve generic URL/Website/Link fields in priority order:
+     *   portfolio -> linkedin -> github -> twitter (-> resume extras),
+     * skipping any URL already used elsewhere on the current page.
+     */
+    resolveGenericUrl(usedValues = new Set()) {
+        const pool = this.getCandidateLinks();
+        const priority = [pool.portfolio, pool.linkedin, pool.github, pool.twitter, pool.gitlab, ...pool.all.map(i => i.url)];
+        const normUsed = new Set(
+            Array.from(usedValues || []).map(v => String(v || '').trim().toLowerCase().replace(/\/+$/, ''))
+        );
+        const seen = new Set();
+        for (const candidate of priority) {
+            const url = this.normalizeCandidateUrl(candidate);
+            if (!url) continue;
+            const norm = url.toLowerCase().replace(/\/+$/, '');
+            if (seen.has(norm) || normUsed.has(norm)) continue;
+            seen.add(norm);
+            return url;
+        }
+        return null;
+    }
+
+    /**
      * Resolve secondary social profile URLs from an ordered candidate priority list,
      * skipping any URL already used elsewhere on the current page.
      */
     resolveSocialOther(usedValues = new Set()) {
-        const p = this.profile || {};
+        const pool = this.getCandidateLinks();
         const candidates = [
-            p.linkedin, p.linkedIn, p.linkedinUrl, p.linkedin_url,
-            p.github, p.gitHub, p.githubUrl, p.github_url, p.githubProfile, p.github_profile,
-            p.twitter, p.twitterUrl, p.twitter_url, p.xUrl, p.x_url, p.x,
-            p.portfolio, p.website, p.portfolioUrl, p.websiteUrl,
-            this.getProfileVal('Other social network', 'social_other', 'socialNetwork', 'Social Profile', 'GitHub Profile', 'X URL', 'Twitter URL')
+            pool.linkedin,
+            pool.github,
+            pool.twitter,
+            pool.portfolio,
+            pool.other,
+            ...pool.all.map(i => i.url)
         ];
-
-        // Extract additional URLs from resumeData and resumeText
-        if (this.resumeData && typeof this.resumeData === 'object') {
-            ['linkedin', 'github', 'twitter', 'portfolio', 'website'].forEach(k => {
-                if (this.resumeData[k]) candidates.push(this.resumeData[k]);
-            });
-            if (Array.isArray(this.resumeData.links)) {
-                candidates.push(...this.resumeData.links);
-            }
-        }
-        if (this.resumeText) {
-            const urlMatches = this.resumeText.match(/(?:https?:\/\/|www\.)[^\s,;<>)"']+/gi) || [];
-            candidates.push(...urlMatches);
-            const domainMatches = this.resumeText.match(/\b(?:linkedin\.com\/in\/|github\.com\/|twitter\.com\/|x\.com\/)[a-zA-Z0-9_\-\/]+/gi) || [];
-            candidates.push(...domainMatches);
-        }
 
         const normUsed = new Set(
             Array.from(usedValues || []).map(v => String(v || '').trim().toLowerCase().replace(/\/+$/, ''))
@@ -1541,16 +1687,8 @@ Exact replacement value:`;
 
         const seen = new Set();
         for (const raw of candidates) {
-            if (!raw || typeof raw !== 'string') continue;
-            let url = raw.trim().replace(/[),.;]+$/, '');
+            const url = this.normalizeCandidateUrl(raw);
             if (!url) continue;
-            if (!/^(https?:\/\/|www\.|@)/i.test(url)) {
-                if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(url)) {
-                    url = `https://${url}`;
-                } else {
-                    continue;
-                }
-            }
             const norm = url.toLowerCase().replace(/\/+$/, '');
             if (seen.has(norm) || normUsed.has(norm)) continue;
             seen.add(norm);
@@ -1681,6 +1819,39 @@ Candidate Profile & Resume Evidence:
         }
     }
 
+    _isUrlLikeField(cleanLabel = '', intent = '', fieldData = {}) {
+        const fType = String(fieldData.type || fieldData.inputType || '').toLowerCase();
+        const role = String(fieldData.role || '').toLowerCase();
+        const fKind = String(fieldData.fieldKind || '').toLowerCase();
+        if (
+            role === 'radiogroup' ||
+            role === 'radio' ||
+            role === 'checkbox' ||
+            role === 'switch' ||
+            fieldData.isChoiceGroup ||
+            ['radio', 'checkbox', 'switch'].includes(fType) ||
+            ['radio_group', 'yes_no', 'checkbox_single', 'checkbox_group'].includes(fKind)
+        ) {
+            return false;
+        }
+        const lowerIntent = String(intent || '').toLowerCase();
+        if ([
+            'linkedin', 'linkedin_url', 'github', 'github_url', 'gitlab', 'gitlab_url',
+            'twitter', 'twitter_url', 'portfolio', 'portfolio_url', 'generic_url',
+            'social_other', 'social_network', 'resume_url'
+        ].includes(lowerIntent)) {
+            return true;
+        }
+        const ac = String(fieldData.autocomplete || fieldData.element?.getAttribute?.('autocomplete') || '').toLowerCase();
+        if (fType === 'url' || ac === 'url') return true;
+        const placeholder = String(fieldData.placeholder || '').toLowerCase();
+        const nameId = `${fieldData.domName || fieldData.name || ''} ${fieldData.id || ''}`.replace(/[_-]+/g, ' ').toLowerCase();
+        const lbl = String(cleanLabel || '').toLowerCase();
+        if (/\bemail\b/.test(lbl)) return false;
+        return /\b(linkedin|github|gitlab|twitter|portfolio|website|other\s*social|social\s*network|social\s*profile|profile\s*url|additional\s*link|other\s*url|\burl\b|\blink\b)\b/i.test(`${lbl} ${placeholder} ${nameId}`) ||
+            /(?:https?:\/\/|www\.)/i.test(placeholder);
+    }
+
     /**
      * Resolve the best answer for any detected form field using Strict Evidence-Only Waterfall:
      * For FACTUAL_PROFILE and UNKNOWN_FACTUAL:
@@ -1699,16 +1870,32 @@ Candidate Profile & Resume Evidence:
         const intent = fieldData.semanticIntent?.intent || fieldData.intent || 'unknown';
         const questionKind = this.classifyQuestionKind(displayLabel, fieldData);
         const cacheKey = displayLabel.toLowerCase().trim();
+        const isUrlField = this._isUrlLikeField(displayLabel, intent, fieldData);
         const usedValues = (context && context.usedValues instanceof Set)
             ? context.usedValues
             : (fieldData && fieldData.usedValues instanceof Set ? fieldData.usedValues : new Set());
 
         const validateResolved = (candidateVal) => {
             if (candidateVal === null || candidateVal === undefined || String(candidateVal).trim() === '') return null;
-            const constrained = this.applyFieldConstraints(candidateVal, displayLabel, fieldData);
+            let preNormalized = candidateVal;
+            if (isUrlField) {
+                const normUrl = this.normalizeCandidateUrl(String(candidateVal));
+                if (!normUrl) return null;
+                preNormalized = normUrl;
+            }
+            const constrained = this.applyFieldConstraints(preNormalized, displayLabel, fieldData);
             if (constrained === null || constrained === undefined || String(constrained).trim() === '') return null;
             if (!this.isValidAnswerForField(constrained, displayLabel, { ...fieldData, questionKind, usedValues })) return null;
             return constrained;
+        };
+
+        const withLinkMeta = (res) => {
+            if (!isUrlField || !res) return res;
+            return {
+                ...res,
+                isUrlField: true,
+                quickSwitchLinks: this.getQuickSwitchLinks()
+            };
         };
 
         // --- BEHAVIORAL ESSAY PATH ---
@@ -1764,19 +1951,19 @@ Candidate Profile & Resume Evidence:
         const deterministicVal = this.getDeterministicValue(rawLabel, intent, { ...fieldData, context, usedValues });
         const validDet = validateResolved(deterministicVal);
         if (validDet !== null && (optTexts.length === 0 || matchesExactOpt(validDet))) {
-            if (cacheKey) this.answerCache.set(cacheKey, validDet);
-            return { value: validDet, source: 'deterministic_profile', confidence: 1.0, questionKind };
+            if (cacheKey && intent !== 'generic_url' && intent !== 'social_other') this.answerCache.set(cacheKey, validDet);
+            return withLinkMeta({ value: validDet, source: 'deterministic_profile', confidence: 1.0, questionKind });
         }
 
         if (optTexts.length > 0) {
             const matchedOption = await this.matchOption(fieldData, { ...context, usedValues });
             const validOpt = validateResolved(matchedOption);
             if (validOpt !== null) {
-                return { value: validOpt, source: 'option_matcher', confidence: 0.90, questionKind };
+                return withLinkMeta({ value: validOpt, source: 'option_matcher', confidence: 0.90, questionKind });
             }
             if (validDet !== null && !isFixedChoice) {
-                if (cacheKey) this.answerCache.set(cacheKey, validDet);
-                return { value: validDet, source: 'deterministic_profile', confidence: 1.0, questionKind };
+                if (cacheKey && intent !== 'generic_url' && intent !== 'social_other') this.answerCache.set(cacheKey, validDet);
+                return withLinkMeta({ value: validDet, source: 'deterministic_profile', confidence: 1.0, questionKind });
             }
         }
 
@@ -1784,8 +1971,8 @@ Candidate Profile & Resume Evidence:
             const semanticMapMatch = this.matchSemanticSynonym(displayLabel, fieldData, usedValues);
             const validSem = validateResolved(semanticMapMatch);
             if (validSem !== null && (!isFixedChoice || optTexts.length === 0 || matchesExactOpt(validSem))) {
-                if (cacheKey) this.answerCache.set(cacheKey, validSem);
-                return { value: validSem, source: 'local_semantic_map', confidence: 0.85, questionKind };
+                if (cacheKey && intent !== 'generic_url' && intent !== 'social_other') this.answerCache.set(cacheKey, validSem);
+                return withLinkMeta({ value: validSem, source: 'local_semantic_map', confidence: 0.85, questionKind });
             }
         }
 
@@ -1794,7 +1981,7 @@ Candidate Profile & Resume Evidence:
             const cached = this.answerCache.get(cacheKey);
             const validCached = validateResolved(cached);
             if (validCached !== null) {
-                return { value: validCached, source: 'local_qa_cache', confidence: 0.90, questionKind };
+                return withLinkMeta({ value: validCached, source: 'local_qa_cache', confidence: 0.90, questionKind });
             }
             this.purgeInvalidCachedAnswer(rawLabel, displayLabel);
         }
@@ -1804,7 +1991,7 @@ Candidate Profile & Resume Evidence:
             const validMem = validateResolved(memoryAnswer);
             if (validMem !== null) {
                 if (cacheKey) this.answerCache.set(cacheKey, validMem);
-                return { value: validMem, source: 'ai_memory', confidence: 0.85, questionKind };
+                return withLinkMeta({ value: validMem, source: 'ai_memory', confidence: 0.85, questionKind });
             }
             this.purgeInvalidCachedAnswer(rawLabel, displayLabel);
         }
@@ -1815,7 +2002,7 @@ Candidate Profile & Resume Evidence:
                 const validGraph = validateResolved(graphMatch.answer);
                 if (validGraph !== null) {
                     if (cacheKey) this.answerCache.set(cacheKey, validGraph);
-                    return { value: validGraph, source: 'user_context_graph', confidence: graphMatch.confidence, questionKind };
+                    return withLinkMeta({ value: validGraph, source: 'user_context_graph', confidence: graphMatch.confidence, questionKind });
                 }
             }
         }
@@ -1825,7 +2012,7 @@ Candidate Profile & Resume Evidence:
         const validResumeFact = validateResolved(resumeFact);
         if (validResumeFact !== null) {
             if (cacheKey) this.answerCache.set(cacheKey, validResumeFact);
-            return { value: validResumeFact, source: 'resume_fact', confidence: 0.85, questionKind };
+            return withLinkMeta({ value: validResumeFact, source: 'resume_fact', confidence: 0.85, questionKind });
         }
 
         // Step 4: Strict Cloudflare AI Worker / LLM instructed to return UNKNOWN if absent (skipped in fast local Instant mode)
@@ -1833,11 +2020,11 @@ Candidate Profile & Resume Evidence:
             const llmEvidence = await this.queryStrictEvidenceLLM(displayLabel, fieldData, context, questionKind);
             const validLLM = validateResolved(llmEvidence);
             if (validLLM !== null) {
-                return { value: validLLM, source: 'llm_evidence_only', confidence: 0.80, questionKind };
+                return withLinkMeta({ value: validLLM, source: 'llm_evidence_only', confidence: 0.80, questionKind });
             }
         }
 
-        return { value: null, source: 'missing_evidence', askUserRequired: true, questionKind };
+        return withLinkMeta({ value: null, source: 'missing_evidence', askUserRequired: true, questionKind });
     }
 
     /**
@@ -2316,54 +2503,48 @@ Candidate Knowledge Base:
             return this.getProfileVal('zip', 'postal_code', 'postalCode', 'pinCode', 'zipCode', 'Postal Code', 'Zip Code') || null;
         }
 
-        const normUrl = (u) => {
-            if (!u || typeof u !== 'string') return null;
-            const s = u.trim();
-            if (!s) return null;
-            if (/^(https?:\/\/|www\.|@)/i.test(s)) return s;
-            if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(s)) return `https://${s}`;
-            return null;
-        };
+        const normUrl = (u) => this.normalizeCandidateUrl(u);
+        const candidatePool = this.getCandidateLinks();
+        const usedSet = (fieldData && fieldData.usedValues instanceof Set)
+            ? fieldData.usedValues
+            : (fieldData?.context?.usedValues instanceof Set ? fieldData.context.usedValues : new Set());
+        const acAttr = String(fieldData.autocomplete || fieldData.element?.getAttribute?.('autocomplete') || '').toLowerCase();
+        const combinedLinkCue = `${cleanLabel} ${placeholder} ${nameAttr} ${idAttr}`.toLowerCase();
 
         // --- 4. Resume & Links ---
         if (/resume|cv|curriculum\s*vitae/i.test(cleanLabel) || /paste.*resume|upload.*resume|host.*resume/i.test(cleanLabel)) {
-            return normUrl(this.getProfileVal('resume_url', 'resumeUrl', 'resume_link', 'portfolio', 'linkedin', 'github')) || null;
+            return normUrl(this.getProfileVal('resume_url', 'resumeUrl', 'resume_link')) || candidatePool.portfolio || candidatePool.linkedin || candidatePool.github || null;
         }
-        if (intent === 'linkedin' || (/linkedin/i.test(cleanLabel) && intent !== 'social_other')) {
-            return normUrl(this.getProfileVal('linkedin', 'linkedIn', 'linkedinUrl', 'linkedin_url', 'LinkedIn Profile', 'LinkedIn') || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?linkedin\.com\/in\/[a-zA-Z0-9_\-\/]+/i)?.[0] : null)) || null;
+        if (intent === 'linkedin' || intent === 'linkedin_url' || (/linkedin/i.test(combinedLinkCue) && intent !== 'social_other' && intent !== 'generic_url')) {
+            return candidatePool.linkedin || null;
         }
         if (
             intent === 'social_other' ||
             intent === 'social_network' ||
-            /other\s*social|social\s*network|social\s*media|social\s*profile|social\s*link/i.test(cleanLabel)
+            /other\s*social|social\s*network|social\s*media|social\s*profile|social\s*link/i.test(combinedLinkCue)
         ) {
-            const usedSet = (fieldData && fieldData.usedValues instanceof Set)
-                ? fieldData.usedValues
-                : (fieldData?.context?.usedValues instanceof Set ? fieldData.context.usedValues : new Set());
             return this.resolveSocialOther(usedSet);
         }
-        if (intent === 'github' || /github/i.test(cleanLabel)) {
-            return normUrl(this.getProfileVal('github', 'gitHub', 'githubUrl', 'github_url', 'githubProfile', 'github_profile', 'GitHub Profile', 'GitHub URL', 'GitHub') || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?github\.com\/[a-zA-Z0-9_\-\.]+/i)?.[0] : null)) || null;
+        if (intent === 'github' || intent === 'github_url' || /github/i.test(combinedLinkCue)) {
+            return candidatePool.github || null;
         }
-        if (intent === 'twitter' || /twitter|\bx\b.*(?:profile|handle|fka|url)|x\s*\(fka\s*twitter\)/i.test(cleanLabel)) {
-            return normUrl(this.getProfileVal('twitter', 'twitterUrl', 'twitter_url', 'xUrl', 'x_url', 'x', 'Twitter', 'X URL') || (this.resumeText ? this.resumeText.match(/(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)?(?:twitter\.com|x\.com)\/[a-zA-Z0-9_]+/i)?.[0] : null)) || null;
+        if (intent === 'gitlab' || intent === 'gitlab_url' || /gitlab/i.test(combinedLinkCue)) {
+            return candidatePool.gitlab || null;
         }
-        if (intent === 'portfolio' || /portfolio|personal\s*website|website|blog|personal\s*site/i.test(cleanLabel)) {
-            return normUrl(this.getProfileVal('portfolio', 'website', 'portfolioUrl', 'websiteUrl', 'personalWebsite', 'Portfolio', 'Website', 'github')) || null;
+        if (intent === 'twitter' || intent === 'twitter_url' || /twitter|\bx\b.*(?:profile|handle|fka|url)|x\s*\(fka\s*twitter\)/i.test(combinedLinkCue)) {
+            return candidatePool.twitter || null;
         }
-        if (inputType === 'url' || placeholder.includes('url') || placeholder.includes('link') || placeholder.includes('http')) {
-            if (/resume/i.test(cleanLabel)) return normUrl(p.resume_url || p.portfolio || p.linkedin);
-            if (/github/i.test(cleanLabel)) return normUrl(p.github);
-            if (/linkedin/i.test(cleanLabel)) return normUrl(p.linkedin);
-            if (/twitter|x\s*\(fka/i.test(cleanLabel)) return normUrl(p.twitter);
-            if (/social/i.test(cleanLabel)) {
-                const usedSet = (fieldData && fieldData.usedValues instanceof Set)
-                    ? fieldData.usedValues
-                    : (fieldData?.context?.usedValues instanceof Set ? fieldData.context.usedValues : new Set());
-                return this.resolveSocialOther(usedSet);
-            }
-            if (/portfolio|website/i.test(cleanLabel)) return normUrl(p.portfolio || p.website);
-            return normUrl(p.portfolio || p.linkedin || p.github || p.resume_url) || null;
+        if (intent === 'portfolio' || intent === 'portfolio_url' || /portfolio|personal\s*(?:website|site)/i.test(combinedLinkCue)) {
+            return candidatePool.portfolio || candidatePool.github || null;
+        }
+        if (
+            intent === 'generic_url' ||
+            inputType === 'url' ||
+            acAttr === 'url' ||
+            /(?:https?:\/\/|www\.)/i.test(placeholder) ||
+            (/\b(?:url|website|link)\b/i.test(combinedLinkCue) && !/\bemail\b/i.test(combinedLinkCue))
+        ) {
+            return this.resolveGenericUrl(usedSet);
         }
 
         // --- 5. Strict Demographics (use ONLY verified/confirmed values; return null when missing so required asks user & optional skips) ---
@@ -3437,7 +3618,7 @@ Reasoning Rules:
                     ariaLabel: node.ariaLabel || '',
                     autocomplete: node.autocomplete || '',
                     type: node.inputType || node.type || 'text',
-                    name: node.name || '',
+                    name: node.domName || node.name || '',
                     id: node.id || ''
                 });
             }
@@ -3446,10 +3627,17 @@ Reasoning Rules:
                 : (node.intent || 'unknown');
             const questionKind = this.classifyQuestionKind(cleanLabel, { ...node, semanticIntent, intent });
             const enrichedField = { ...node, semanticIntent, intent, questionKind, usedValues };
+            const isUrlNode = this._isUrlLikeField(cleanLabel, intent, enrichedField);
 
             const validateCandidate = (candVal) => {
                 if (candVal === null || candVal === undefined || String(candVal).trim() === '') return null;
-                const constrained = this.applyFieldConstraints(candVal, cleanLabel, enrichedField);
+                let preNormalized = candVal;
+                if (isUrlNode) {
+                    const normUrl = this.normalizeCandidateUrl(String(candVal));
+                    if (!normUrl) return null;
+                    preNormalized = normUrl;
+                }
+                const constrained = this.applyFieldConstraints(preNormalized, cleanLabel, enrichedField);
                 if (constrained === null || constrained === undefined || String(constrained).trim() === '') return null;
                 if (!this.isValidAnswerForField(constrained, cleanLabel, enrichedField)) return null;
                 return String(constrained).trim();

@@ -243,6 +243,30 @@ body {
     color: var(--status-green);
 }
 
+.pin-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.pin-toggle:hover {
+    color: var(--text-primary);
+    background: var(--bg-secondary);
+}
+
+.pin-toggle.pinned {
+    color: var(--accent-terracotta);
+    background: var(--accent-light);
+    border-color: rgba(217, 119, 87, 0.35);
+}
+
 /* Navigation Tabs */
 .claude-nav {
     display: flex;

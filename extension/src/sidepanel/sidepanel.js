@@ -35,6 +35,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const planContainer = document.getElementById('planContainer');
 
     // Tab 1 Controls
+    const btnPinSidePanel = document.getElementById('btnPinSidePanel');
     const btnRunAutonomousAgent = document.getElementById('btnRunAutonomousAgent');
     const btnPauseAgent = document.getElementById('btnPauseAgent');
     const btnResumeAgent = document.getElementById('btnResumeAgent');
@@ -663,10 +664,79 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    // Real-time progress & session state listener from active tab
+    // Real-time progress, session state & non-blocking auto-close listener
+    let isSidePanelPinned = false;
+    let _isProfileDirty = false;
+    let _scanRetryTimer = null;
+
+    function updatePinToggleUI() {
+        if (!btnPinSidePanel) return;
+        btnPinSidePanel.classList.toggle('pinned', isSidePanelPinned);
+        btnPinSidePanel.setAttribute('aria-pressed', isSidePanelPinned ? 'true' : 'false');
+        btnPinSidePanel.title = isSidePanelPinned
+            ? 'Pinned: stays open on non-job sites (click to unpin)'
+            : 'Pin panel across non-job sites';
+    }
+
+    if (btnPinSidePanel) {
+        btnPinSidePanel.addEventListener('click', () => {
+            isSidePanelPinned = !isSidePanelPinned;
+            updatePinToggleUI();
+            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                try {
+                    const p = chrome.runtime.sendMessage({ type: 'SET_SIDE_PANEL_PINNED', pinned: isSidePanelPinned });
+                    if (p && typeof p.catch === 'function') p.catch(() => {});
+                } catch (e) {}
+            }
+        });
+    }
+
+    function performAutoCloseCleanup(reason = 'auto_close', opts = { shouldCloseWindow: true }) {
+        try {
+            if (_scanAbortController) _scanAbortController.abort();
+        } catch (e) {}
+        clearTimeout(_scanRetryTimer);
+        clearTimeout(profileAutoSaveTimer);
+        stopEtaTimer();
+        if (statusPollInterval) {
+            clearInterval(statusPollInterval);
+            statusPollInterval = null;
+        }
+
+        if (_isProfileDirty && typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+            try {
+                const payload = buildProfilePayloadFromDOM();
+                _isProfileDirty = false;
+                chrome.storage.local.set({
+                    autofillProfile: payload,
+                    userProfile: payload,
+                    activePersona: payload,
+                    profile: payload
+                });
+            } catch (e) {}
+        }
+
+        if (opts && opts.shouldCloseWindow !== false && typeof window !== 'undefined' && typeof window.close === 'function') {
+            try {
+                window.close();
+            } catch (e) {}
+        }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', () => {
+            performAutoCloseCleanup('pagehide', { shouldCloseWindow: false });
+        });
+    }
+
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
         chrome.runtime.onMessage.addListener((msg) => {
             if (!msg) return;
+            if (msg.type === 'SIDE_PANEL_AUTO_CLOSE') {
+                if (isSidePanelPinned) return;
+                performAutoCloseCleanup(msg.reason || 'left_job_site', { shouldCloseWindow: true });
+                return;
+            }
             if (msg.type === 'AGENT_PROGRESS' || msg.type === 'AGENT_STATE_CHANGE') {
                 updateProgressUI(msg);
             } else if (msg.type === 'AGENT_SESSION_UPDATE' && msg.session) {
@@ -870,8 +940,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
 
         scanPagePerception();
+        clearTimeout(_scanRetryTimer);
         if (retryIfEmpty) {
-            setTimeout(() => {
+            _scanRetryTimer = setTimeout(() => {
                 if (detectedFieldsCount && detectedFieldsCount.textContent === '0') {
                     scanPagePerception();
                 }
@@ -1989,12 +2060,12 @@ document.addEventListener('DOMContentLoaded', async () => {
      * Persists manual profile edits to chrome.storage.local (both autofillProfile and userProfile)
      * and synchronizes the active tab's UserContextGraphEngine immediately.
      */
-    async function saveCurrentProfile(isAutoSave = false) {
+    function buildProfilePayloadFromDOM() {
         const fn = (document.getElementById('profFirstName')?.value || '').trim();
         const ln = (document.getElementById('profLastName')?.value || '').trim();
         const full = `${fn} ${ln}`.trim();
 
-        currentProfile = {
+        let next = {
             ...currentProfile,
             first_name: fn,
             last_name: ln,
@@ -2052,8 +2123,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         };
 
         if (typeof window !== 'undefined' && typeof window.sanitizeProfileData === 'function') {
-            currentProfile = window.sanitizeProfileData(currentProfile).sanitized;
+            next = window.sanitizeProfileData(next).sanitized;
         }
+        return next;
+    }
+
+    async function saveCurrentProfile(isAutoSave = false) {
+        currentProfile = buildProfilePayloadFromDOM();
+        _isProfileDirty = false;
 
         await chrome.storage.local.set({
             autofillProfile: currentProfile,
@@ -2100,6 +2177,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     let profileAutoSaveTimer = null;
     function triggerProfileAutoSave(immediate = false) {
+        _isProfileDirty = true;
         clearTimeout(profileAutoSaveTimer);
         if (immediate) {
             saveCurrentProfile(true);
@@ -2734,11 +2812,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const [lightData, sessData] = await Promise.all([
                 chrome.storage.local.get(['activePersona', 'autofillProfile', 'focusAutofillSettings']),
-                (chrome.storage?.session?.get ? chrome.storage.session.get(['jobOrbitAgentState']).catch(() => ({})) : Promise.resolve({}))
+                (chrome.storage?.session?.get ? chrome.storage.session.get(['jobOrbitAgentState', 'sidePanelPinned']).catch(() => ({})) : Promise.resolve({}))
             ]);
             currentProfile = Object.assign({}, lightData?.autofillProfile || {}, lightData?.activePersona || {});
             if (lightData?.focusAutofillSettings) {
                 focusAutofillSettings = normalizeFocusSettingsObj(lightData.focusAutofillSettings);
+            }
+            if (typeof sessData?.sidePanelPinned === 'boolean') {
+                isSidePanelPinned = sessData.sidePanelPinned;
+                updatePinToggleUI();
             }
             if (sessData?.jobOrbitAgentState) {
                 updateProgressUI(sessData.jobOrbitAgentState);

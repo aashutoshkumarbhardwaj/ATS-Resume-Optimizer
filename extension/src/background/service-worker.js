@@ -102,8 +102,187 @@ const CONFIG = {
     EXTENSION_ID: chrome.runtime.id
 };
 
-// Track active tabs to detect switches
+// Track active tabs to detect switches & fast job-portal context for auto-closing Side Panel
 let lastActiveTab = null;
+let cachedFocusAutofillSettings = { globalMode: 'auto', siteOverrides: {} };
+let sidePanelPinned = false;
+const tabJobPortalCache = new Map();
+const manualOpenedTabs = new Set();
+let lastActiveJobContext = { tabId: null, hostname: '', isJobPortal: false, url: '' };
+let _tabSwitchDebounceTimer = null;
+
+function normalizeSwHostname(urlOrHost = '') {
+    let raw = String(urlOrHost || '').trim().toLowerCase();
+    if (!raw) return '';
+    if (raw.includes('://')) {
+        try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) {}
+    } else {
+        raw = raw.split('/')[0].split(':')[0];
+    }
+    return raw.replace(/^www\./, '');
+}
+
+function classifyTabJobPortalFast(rawUrl = '', tabId = null, overrideFocusSettings = null) {
+    const urlStr = String(rawUrl || '').trim();
+    if (!urlStr || !/^https?:\/\//i.test(urlStr)) {
+        return { isJobPortal: false, hostname: normalizeSwHostname(urlStr), portalName: '', reason: 'non_http' };
+    }
+    const href = urlStr.toLowerCase();
+    let hostname = '';
+    let pathname = '';
+    try {
+        const parsed = new URL(urlStr);
+        hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+        pathname = parsed.pathname.toLowerCase();
+    } catch (e) {
+        hostname = normalizeSwHostname(urlStr);
+    }
+
+    const focusCfg = overrideFocusSettings || cachedFocusAutofillSettings || {};
+    const siteOvr = focusCfg?.siteOverrides?.[hostname];
+    if (siteOvr === 'on') {
+        return { isJobPortal: true, hostname, portalName: hostname, reason: 'site_override_on' };
+    }
+    if (siteOvr === 'off') {
+        return { isJobPortal: false, hostname, portalName: hostname, reason: 'site_override_off' };
+    }
+
+    const atsHosts = [
+        ['greenhouse.io', 'Greenhouse'],
+        ['lever.co', 'Lever'],
+        ['myworkdayjobs.com', 'Workday'],
+        ['workday.com', 'Workday'],
+        ['ashbyhq.com', 'AshbyHQ'],
+        ['smartrecruiters.com', 'SmartRecruiters'],
+        ['workable.com', 'Workable'],
+        ['icims.com', 'iCIMS'],
+        ['jobvite.com', 'Jobvite'],
+        ['breezy.hr', 'Breezy HR'],
+        ['bamboohr.com', 'BambooHR'],
+        ['recruitee.com', 'Recruitee'],
+        ['applytojob.com', 'JazzHR'],
+        ['rippling.com', 'Rippling'],
+        ['taleo.net', 'Taleo'],
+        ['successfactors', 'SuccessFactors'],
+        ['csod.com', 'Cornerstone'],
+        ['dayforcehcm.com', 'Dayforce'],
+        ['ultipro.com', 'UKG Pro'],
+        ['paylocity.com', 'Paylocity'],
+        ['wellfound.com', 'Wellfound'],
+        ['naukri.com', 'Naukri'],
+        ['foundit.', 'Foundit'],
+        ['dice.com', 'Dice'],
+        ['ziprecruiter.com', 'ZipRecruiter'],
+        ['glassdoor.', 'Glassdoor'],
+        ['monster.com', 'Monster']
+    ];
+    for (const [pattern, name] of atsHosts) {
+        if (hostname.includes(pattern)) {
+            return { isJobPortal: true, hostname, portalName: name, reason: 'ats_host' };
+        }
+    }
+
+    if (hostname.includes('indeed.') && (hostname.includes('smartapply') || /\/apply|viewjob|beta-apply/i.test(href))) {
+        return { isJobPortal: true, hostname, portalName: 'Indeed', reason: 'indeed_apply' };
+    }
+
+    if (hostname.includes('linkedin.com')) {
+        if (pathname.startsWith('/jobs')) {
+            return { isJobPortal: true, hostname, portalName: 'LinkedIn', reason: 'linkedin_jobs' };
+        }
+        const cachedLi = tabId ? tabJobPortalCache.get(tabId) : null;
+        if (cachedLi && cachedLi.hostname === hostname && cachedLi.isJobPortal) {
+            return { isJobPortal: true, hostname, portalName: cachedLi.portalName || 'LinkedIn', reason: 'cached_job_portal' };
+        }
+        return { isJobPortal: false, hostname, portalName: 'LinkedIn', reason: 'linkedin_non_jobs' };
+    }
+
+    const cachedTab = tabId ? tabJobPortalCache.get(tabId) : null;
+    if (cachedTab && cachedTab.isJobPortal && (cachedTab.url === urlStr || (cachedTab.hostname === hostname && (Date.now() - cachedTab.at) < 300000))) {
+        return { isJobPortal: true, hostname, portalName: cachedTab.portalName || hostname, reason: 'cached_job_portal' };
+    }
+
+    return { isJobPortal: false, hostname, portalName: hostname, reason: 'non_job_page' };
+}
+
+function setSidePanelEnabledForTab(tabId, enabled) {
+    if (!tabId || typeof chrome === 'undefined' || !chrome.sidePanel?.setOptions) return;
+    try {
+        const opts = enabled
+            ? { tabId, path: 'src/sidepanel/sidepanel.html', enabled: true }
+            : { tabId, enabled: false };
+        const p = chrome.sidePanel.setOptions(opts);
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (e) {}
+}
+
+function evaluateTabSidePanelContext(tabId, url = '') {
+    if (!tabId) return null;
+    const ctx = classifyTabJobPortalFast(url, tabId);
+    if (ctx.isJobPortal) {
+        lastActiveJobContext = { tabId, hostname: ctx.hostname, isJobPortal: true, url };
+        setSidePanelEnabledForTab(tabId, true);
+        return { action: 'enabled_job_site', ctx };
+    }
+
+    const keepOpen = sidePanelPinned === true || cachedFocusAutofillSettings?.siteOverrides?.[ctx.hostname] === 'on';
+    const switchedAwayFromJob = Boolean(lastActiveJobContext.isJobPortal && (!ctx.hostname || ctx.hostname !== lastActiveJobContext.hostname));
+
+    if (switchedAwayFromJob && !keepOpen) {
+        manualOpenedTabs.delete(tabId);
+        lastActiveJobContext = { tabId, hostname: ctx.hostname, isJobPortal: false, url };
+        try {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                const msgPromise = chrome.runtime.sendMessage({
+                    type: 'SIDE_PANEL_AUTO_CLOSE',
+                    reason: 'left_job_site',
+                    hostname: ctx.hostname,
+                    tabId
+                });
+                if (msgPromise && typeof msgPromise.catch === 'function') msgPromise.catch(() => {});
+            }
+        } catch (e) {}
+        setSidePanelEnabledForTab(tabId, false);
+        return { action: 'auto_closed_left_job_site', ctx };
+    }
+
+    if (!keepOpen && !manualOpenedTabs.has(tabId)) {
+        setSidePanelEnabledForTab(tabId, false);
+        return { action: 'disabled_non_job_tab', ctx };
+    }
+    return { action: 'kept_open', ctx };
+}
+
+function scheduleTabSidePanelEvaluation(tabId, url = '') {
+    clearTimeout(_tabSwitchDebounceTimer);
+    _tabSwitchDebounceTimer = setTimeout(() => {
+        evaluateTabSidePanelContext(tabId, url);
+    }, 80);
+}
+
+// Hydrate cached settings non-blockingly for zero-I/O tab switch checks
+try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+        chrome.storage.local.get(['focusAutofillSettings'], (res) => {
+            if (res?.focusAutofillSettings) cachedFocusAutofillSettings = res.focusAutofillSettings;
+        });
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+        chrome.storage.session.get(['sidePanelPinned']).then((res) => {
+            if (typeof res?.sidePanelPinned === 'boolean') sidePanelPinned = res.sidePanelPinned;
+        }).catch(() => {});
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+        chrome.storage.onChanged.addListener((changes, area) => {
+            if (area === 'local' && changes?.focusAutofillSettings?.newValue) {
+                cachedFocusAutofillSettings = changes.focusAutofillSettings.newValue;
+            }
+            if (area === 'session' && typeof changes?.sidePanelPinned?.newValue === 'boolean') {
+                sidePanelPinned = changes.sidePanelPinned.newValue;
+            }
+        });
+    }
+} catch (e) {}
 
 // Enable opening the native Chrome side panel on action click (Claude in Chrome behavior)
 function configureSidePanelBehavior() {
@@ -278,15 +457,26 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup)
     });
 }
 
-// Resilient fallback click handler to ensure Side Panel opens in all Chrome versions
+// Resilient fallback click handler to ensure Side Panel re-enables and opens synchronously in all Chrome versions
 if (typeof chrome !== 'undefined' && chrome.action && chrome.action.onClicked) {
-    chrome.action.onClicked.addListener(async (tab) => {
+    chrome.action.onClicked.addListener((tab) => {
+        const tabId = tab?.id;
+        const windowId = tab?.windowId;
+        if (tabId) {
+            manualOpenedTabs.add(tabId);
+            setSidePanelEnabledForTab(tabId, true);
+        }
         if (chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
             try {
-                if (tab && tab.windowId) {
-                    await chrome.sidePanel.open({ windowId: tab.windowId });
-                } else if (tab && tab.id) {
-                    await chrome.sidePanel.open({ tabId: tab.id });
+                if (tabId) {
+                    chrome.sidePanel.open({ tabId }).catch((err) => {
+                        if (windowId) chrome.sidePanel.open({ windowId }).catch(() => {});
+                        else console.warn('[ServiceWorker] Fallback sidePanel.open note:', err);
+                    });
+                } else if (windowId) {
+                    chrome.sidePanel.open({ windowId }).catch((err) => {
+                        console.warn('[ServiceWorker] Fallback sidePanel.open note:', err);
+                    });
                 }
             } catch (err) {
                 console.warn('[ServiceWorker] Fallback sidePanel.open note:', err);
@@ -406,6 +596,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         const tabId = sender?.tab?.id || request.tabId;
         const windowId = sender?.tab?.windowId || request.windowId;
         try {
+            if (tabId) {
+                manualOpenedTabs.add(tabId);
+                setSidePanelEnabledForTab(tabId, true);
+            }
             if (typeof chrome !== 'undefined' && chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
                 if (tabId) {
                     chrome.sidePanel.open({ tabId }).then(() => {
@@ -422,6 +616,39 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             }
         } catch (err) {
             console.warn('[ServiceWorker] sidePanel.open error:', err?.message);
+        }
+        sendResponse({ success: true });
+        return false;
+    }
+    if (request && request.type === 'SET_SIDE_PANEL_PINNED') {
+        sidePanelPinned = Boolean(request.pinned);
+        try {
+            chrome.storage?.session?.set?.({ sidePanelPinned })?.catch?.(() => {});
+        } catch (e) {}
+        if (sidePanelPinned && (request.tabId || lastActiveTab)) {
+            setSidePanelEnabledForTab(request.tabId || lastActiveTab, true);
+        }
+        sendResponse({ success: true, sidePanelPinned });
+        return false;
+    }
+    if (request && request.type === 'GET_SIDE_PANEL_PINNED') {
+        sendResponse({ success: true, sidePanelPinned });
+        return false;
+    }
+    if (request && request.type === 'TAB_PORTAL_STATUS' && sender?.tab?.id) {
+        const tUrl = sender.tab.url || request.url || '';
+        tabJobPortalCache.set(sender.tab.id, {
+            url: tUrl,
+            hostname: normalizeSwHostname(tUrl),
+            isJobPortal: Boolean(request.isJobPortal),
+            portalName: request.portalName || '',
+            at: Date.now()
+        });
+        if (request.isJobPortal) {
+            setSidePanelEnabledForTab(sender.tab.id, true);
+            if (sender.tab.active) {
+                lastActiveJobContext = { tabId: sender.tab.id, hostname: normalizeSwHostname(tUrl), isJobPortal: true, url: tUrl };
+            }
         }
         sendResponse({ success: true });
         return false;
@@ -494,7 +721,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 });
 
-// Listen for tab changes
+// Listen for tab switches and update job-context / auto-close side panel cleanly
 chrome.tabs.onActivated.addListener((activeInfo) => {
     if (lastActiveTab !== activeInfo.tabId) {
         lastActiveTab = activeInfo.tabId;
@@ -506,7 +733,20 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
             // Popup likely closed, ignore
         });
     }
+    try {
+        chrome.tabs.get(activeInfo.tabId, (tab) => {
+            void chrome.runtime?.lastError;
+            if (tab?.id) scheduleTabSidePanelEvaluation(tab.id, tab.url || '');
+        });
+    } catch (e) {}
 });
+
+if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+        tabJobPortalCache.delete(tabId);
+        manualOpenedTabs.delete(tabId);
+    });
+}
 
 // Main message listener
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -538,6 +778,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 return true;
             
             case 'JOB_DETECTED':
+                if (sender?.tab?.id) {
+                    const jUrl = sender.tab.url || request.payload?.url || '';
+                    tabJobPortalCache.set(sender.tab.id, {
+                        url: jUrl,
+                        hostname: normalizeSwHostname(jUrl),
+                        isJobPortal: true,
+                        portalName: request.payload?.platform || request.payload?.company || '',
+                        at: Date.now()
+                    });
+                    setSidePanelEnabledForTab(sender.tab.id, true);
+                }
                 handleJobDetected(request.payload, sendResponse);
                 return false;
             
@@ -596,6 +847,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 return true;
             
             case 'OPEN_SIDE_PANEL':
+            case 'SET_SIDE_PANEL_PINNED':
+            case 'GET_SIDE_PANEL_PINNED':
+            case 'TAB_PORTAL_STATUS':
+            case 'SIDE_PANEL_AUTO_CLOSE':
             case 'JOBORBIT_AUTH_RESPONSE':
             case 'CAPTURE_VISIBLE_TAB':
             case 'CDP_CLICK':
@@ -1274,8 +1529,11 @@ console.log('[ServiceWorker] ✅ Initialization complete');
 
 // Note: Auto-resume on reload/tab update is disabled so refreshing never restarts the agent unexpectedly.
 
-// Auth redirect listener on tab URL updates
+// Active tab URL navigation listener (debounced 80ms) + auth redirect listener
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.url && tab?.active) {
+        scheduleTabSidePanelEvaluation(tabId, changeInfo.url);
+    }
     if (changeInfo.url && changeInfo.url.includes('ext_status=connected') && changeInfo.url.includes('ext_token=')) {
         console.log('[ServiceWorker] 🔍 Detected auth redirect URL:', changeInfo.url);
         try {
@@ -1726,3 +1984,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     return false;
 });
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.__serviceWorkerSidePanelController = {
+        normalizeSwHostname,
+        classifyTabJobPortalFast,
+        evaluateTabSidePanelContext,
+        setSidePanelEnabledForTab,
+        setSidePanelPinned: (val) => { sidePanelPinned = Boolean(val); },
+        setCachedFocusSettings: (s) => { cachedFocusAutofillSettings = s || { globalMode: 'auto', siteOverrides: {} }; },
+        getState: () => ({ sidePanelPinned, lastActiveJobContext, manualOpenedTabs: Array.from(manualOpenedTabs), cachedFocusAutofillSettings }),
+        resetTestState: () => {
+            sidePanelPinned = false;
+            tabJobPortalCache.clear();
+            manualOpenedTabs.clear();
+            lastActiveJobContext = { tabId: null, hostname: '', isJobPortal: false, url: '' };
+            cachedFocusAutofillSettings = { globalMode: 'auto', siteOverrides: {} };
+        }
+    };
+}

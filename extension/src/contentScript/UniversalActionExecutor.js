@@ -55,11 +55,20 @@
 
         _validateValue(value, descriptor, usedValues, intentOverride = '') {
             if (value === null || value === undefined) return false;
-            const valStr = String(value).trim();
+            let valStr = String(value).trim();
             if (!valStr || /^unknown$/i.test(valStr)) return false;
 
             const label = descriptor?.accessibleName || descriptor?.label || '';
             const intent = intentOverride || descriptor?.intent || '';
+
+            const isUrlField = this.brain && typeof this.brain._isUrlLikeField === 'function'
+                ? this.brain._isUrlLikeField(label, intent, descriptor || {})
+                : (descriptor?.type === 'url' || descriptor?.inputType === 'url' || descriptor?.autocomplete === 'url');
+            if (isUrlField && this.brain && typeof this.brain.normalizeCandidateUrl === 'function') {
+                const normUrl = this.brain.normalizeCandidateUrl(valStr);
+                if (!normUrl) return false;
+                valStr = normUrl;
+            }
 
             const isChoiceWithOptions = Boolean(
                 descriptor?.role === 'radiogroup' ||

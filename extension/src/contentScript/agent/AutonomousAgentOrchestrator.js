@@ -647,18 +647,19 @@ class AutonomousAgentOrchestrator {
             /\brequired\b/i.test(label)
         );
 
+        const acAttr = String(element.getAttribute?.('autocomplete') || '').trim().toLowerCase();
         let semanticIntent = null;
         if (this.aue && typeof this.aue.classifyFieldIntent === 'function') {
             try {
-                semanticIntent = this.aue.classifyFieldIntent({ label, name: element.name || '', id: element.id || '', type, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
+                semanticIntent = this.aue.classifyFieldIntent({ label, name: element.name || '', id: element.id || '', type, autocomplete: acAttr, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
             } catch (e) { }
         } else if (this.aue && this.aue.fieldClassifier && typeof this.aue.fieldClassifier.classify === 'function') {
             try {
-                semanticIntent = this.aue.fieldClassifier.classify({ label, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
+                semanticIntent = this.aue.fieldClassifier.classify({ label, name: element.name || '', id: element.id || '', type, autocomplete: acAttr, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
             } catch (e) { }
         } else if (this.aue && this.aue.classifier && typeof this.aue.classifier.classify === 'function') {
             try {
-                semanticIntent = this.aue.classifier.classify({ label, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
+                semanticIntent = this.aue.classifier.classify({ label, name: element.name || '', id: element.id || '', type, autocomplete: acAttr, placeholder: element.placeholder || '', ariaLabel: element.getAttribute?.('aria-label') || '' });
             } catch (e) { }
         }
 
@@ -847,8 +848,17 @@ class AutonomousAgentOrchestrator {
             valStr = this.formatPhoneForField(valStr, element, field, this._orderedFields);
         }
 
-        // Pre-fill universal format gate
+        // Normalize bare domain URLs before pre-fill format gate when targeting URL fields
         const gateIntent = field?.intent || field?.semanticIntent?.intent || field?.label || '';
+        const isUrlTarget = this.brain && typeof this.brain._isUrlLikeField === 'function'
+            ? this.brain._isUrlLikeField(field?.label || '', gateIntent, { ...(field || {}), element })
+            : (element.type === 'url' || field?.type === 'url');
+        if (isUrlTarget && this.brain && typeof this.brain.normalizeCandidateUrl === 'function') {
+            const normUrl = this.brain.normalizeCandidateUrl(valStr);
+            if (normUrl) valStr = normUrl;
+        }
+
+        // Pre-fill universal format gate
         if (this.brain && typeof this.brain.isValidAnswerForField === 'function') {
             const qKind = typeof this.brain.classifyQuestionKind === 'function'
                 ? this.brain.classifyQuestionKind(field?.label || '', { ...field, element })
@@ -932,6 +942,135 @@ class AutonomousAgentOrchestrator {
         } finally {
             this._endFillPass();
         }
+    }
+
+    dismissUrlQuickSwitchPill() {
+        if (this._urlQuickSwitchCleanup) {
+            try { this._urlQuickSwitchCleanup(); } catch (e) { }
+            this._urlQuickSwitchCleanup = null;
+        }
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            try {
+                document.querySelectorAll('[data-job-orbit-url-pill]').forEach((n) => n.remove?.());
+            } catch (e) { }
+        }
+    }
+
+    /**
+     * Render a compact, non-blocking inline switcher pill (Portfolio | LinkedIn | GitHub | X)
+     * anchored near the corner of a focused URL input. pointer-events: auto ONLY on the pill,
+     * zero page scroll, and auto-dismisses on blur.
+     */
+    showUrlQuickSwitchPill(element, field = {}, links = [], activeUrl = '') {
+        if (!element || !Array.isArray(links) || links.length === 0) return null;
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function' || typeof element.getBoundingClientRect !== 'function') {
+            return null;
+        }
+
+        this.dismissUrlQuickSwitchPill();
+
+        const rect = element.getBoundingClientRect();
+        if (!rect || (rect.width === 0 && rect.height === 0)) return null;
+
+        const vw = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 1280;
+        const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
+
+        const pill = document.createElement('div');
+        pill.setAttribute('data-job-orbit-url-pill', '1');
+        pill.setAttribute('role', 'toolbar');
+        pill.setAttribute('aria-label', 'Switch saved profile link');
+        pill.style.cssText = [
+            'position: fixed',
+            'z-index: 2147483646',
+            'display: inline-flex',
+            'align-items: center',
+            'gap: 4px',
+            'padding: 3px 6px',
+            'border-radius: 999px',
+            'background: #FAF9F6',
+            'border: 1px solid #E2DFD7',
+            'box-shadow: 0 3px 10px rgba(28, 27, 24, 0.14)',
+            'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            'font-size: 11px',
+            'pointer-events: auto',
+            'user-select: none'
+        ].join(';');
+
+        const estWidth = Math.min(340, links.length * 76 + 20);
+        const topPos = Math.max(8, Math.min(vh - 36, (rect.bottom + 38 <= vh ? rect.bottom + 4 : Math.max(8, rect.top - 32))));
+        const leftPos = Math.max(8, Math.min(vw - estWidth - 8, rect.right - estWidth));
+        pill.style.top = `${Math.round(topPos)}px`;
+        pill.style.left = `${Math.round(leftPos)}px`;
+
+        const normActive = String(activeUrl || '').trim().toLowerCase().replace(/\/+$/, '');
+        const btnRefs = [];
+
+        links.forEach((item) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.tabIndex = -1;
+            btn.textContent = item.label;
+            btn.title = item.url;
+            btn.setAttribute('data-link-category', item.category || '');
+            btn.setAttribute('data-link-url', item.url);
+            const isSelected = String(item.url || '').trim().toLowerCase().replace(/\/+$/, '') === normActive;
+            btn.style.cssText = [
+                'border: none',
+                'border-radius: 999px',
+                'padding: 2px 8px',
+                'font-size: 11px',
+                'font-weight: 600',
+                'cursor: pointer',
+                'line-height: 1.4',
+                'pointer-events: auto',
+                isSelected ? 'background: #D97757; color: #FFFFFF;' : 'background: #EFECE6; color: #1C1B18;'
+            ].join(';');
+
+            btn.addEventListener?.('pointerdown', (e) => { e?.preventDefault?.(); });
+            btn.addEventListener?.('mousedown', (e) => { e?.preventDefault?.(); });
+            btn.addEventListener?.('click', async (e) => {
+                e?.preventDefault?.();
+                e?.stopPropagation?.();
+                const ok = await this.applyInstantValue(element, field, item.url);
+                if (ok) {
+                    btnRefs.forEach((b) => {
+                        const sel = b === btn;
+                        b.style.background = sel ? '#D97757' : '#EFECE6';
+                        b.style.color = sel ? '#FFFFFF' : '#1C1B18';
+                    });
+                }
+            });
+            btnRefs.push(btn);
+            pill.appendChild(btn);
+        });
+
+        const hostParent = document.body || document.documentElement;
+        if (!hostParent || typeof hostParent.appendChild !== 'function') return null;
+        hostParent.appendChild(pill);
+
+        let blurTimer = null;
+        const onBlur = () => {
+            clearTimeout(blurTimer);
+            blurTimer = setTimeout(() => {
+                const active = document.activeElement;
+                if (active && pill.contains?.(active)) return;
+                this.dismissUrlQuickSwitchPill();
+            }, 140);
+        };
+        const onKeyDown = (e) => {
+            if (e?.key === 'Escape') this.dismissUrlQuickSwitchPill();
+        };
+
+        element.addEventListener?.('blur', onBlur);
+        document.addEventListener?.('keydown', onKeyDown);
+
+        this._urlQuickSwitchCleanup = () => {
+            clearTimeout(blurTimer);
+            element.removeEventListener?.('blur', onBlur);
+            document.removeEventListener?.('keydown', onKeyDown);
+            try { pill.remove?.(); } catch (e) { }
+        };
+        return pill;
     }
 
     /**
@@ -1057,6 +1196,7 @@ class AutonomousAgentOrchestrator {
                 return { status: 'done', mode: 'instant', targeted: isTargetedSingleField, data: { ...this.stats }, stats: this.stats };
             }
 
+            let urlQuickSwitchMeta = null;
             for (const field of targetFields) {
                 let element = field.element;
                 const cleanLabel = (field.label || field.name || '').replace(/[\*:]+/g, '').trim();
@@ -1150,6 +1290,16 @@ class AutonomousAgentOrchestrator {
                         value: answer,
                         status: 'instant_filled'
                     });
+                    if (isTargetedSingleField && resolution?.isUrlField && Array.isArray(resolution.quickSwitchLinks) && resolution.quickSwitchLinks.length > 0) {
+                        urlQuickSwitchMeta = {
+                            links: resolution.quickSwitchLinks,
+                            activeUrl: answer,
+                            fieldLabel: field.label || cleanLabel
+                        };
+                        try {
+                            this.showUrlQuickSwitchPill(element, field, resolution.quickSwitchLinks, answer);
+                        } catch (e) { }
+                    }
                     if (answeredViaPrompt && this.brain && typeof this.brain.saveToMemory === 'function') {
                         this.brain.saveToMemory(field.label || cleanLabel, answer, field, { userConfirmed: true });
                     }
@@ -1162,7 +1312,14 @@ class AutonomousAgentOrchestrator {
                 }
             }
 
-            return { status: 'done', mode: 'instant', targeted: isTargetedSingleField, data: { ...this.stats }, stats: this.stats };
+            return {
+                status: 'done',
+                mode: 'instant',
+                targeted: isTargetedSingleField,
+                urlQuickSwitch: urlQuickSwitchMeta,
+                data: { ...this.stats },
+                stats: this.stats
+            };
         } finally {
             this.isRunning = false;
             if (mountedPromptOverlay && this.cursor && typeof this.cursor.unmount === 'function') {

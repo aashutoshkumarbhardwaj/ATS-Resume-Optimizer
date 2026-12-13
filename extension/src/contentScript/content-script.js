@@ -4463,6 +4463,7 @@
             return null;
         };
 
+        let _lastSyncedPortalUrl = '';
         const getPortalStatus = (targetEl = null) => {
             const href = (typeof window !== 'undefined' && window.location?.href) ? window.location.href : '';
             const now = Date.now();
@@ -4472,6 +4473,17 @@
             const info = OrchClass.detectJobApplicationPortal(document, window.location, targetEl);
             if (!targetEl || info.isJobPortal) {
                 cachedPortal = { url: href, at: now, info };
+            }
+            if (info.isJobPortal && href && href !== _lastSyncedPortalUrl && (typeof window === 'undefined' || window.top === window)) {
+                _lastSyncedPortalUrl = href;
+                try {
+                    if (__csBridge && typeof __csBridge.safeSendMessage === 'function') {
+                        __csBridge.safeSendMessage({ type: 'TAB_PORTAL_STATUS', isJobPortal: true, portalName: info.portalName || '', url: href });
+                    } else if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                        const p = chrome.runtime.sendMessage({ type: 'TAB_PORTAL_STATUS', isJobPortal: true, portalName: info.portalName || '', url: href });
+                        if (p && typeof p.catch === 'function') p.catch(() => {});
+                    }
+                } catch (e) {}
             }
             return info;
         };
@@ -4531,7 +4543,25 @@
             }
 
             if (!OrchClass.isEligibleFocusFillTarget(ctrl, resolved.effectiveMode, focusOrchestrator)) return;
-            if (isElementAlreadyFilled(ctrl)) return;
+            if (isElementAlreadyFilled(ctrl)) {
+                // Allow quick-switching saved links when clicking/focusing an already-filled URL field
+                const orch = getOrCreateFocusOrchestrator();
+                if (orch?.brain && orch?.showUrlQuickSwitchPill) {
+                    try {
+                        if (!orch.brain.isInitialized && typeof orch.brain.init === 'function') {
+                            await orch.brain.init();
+                        }
+                        const desc = orch.buildInstantField(ctrl, 0);
+                        if (orch.brain._isUrlLikeField?.(desc.label, desc.intent, desc)) {
+                            const links = orch.brain.getQuickSwitchLinks?.() || [];
+                            if (links.length > 0) {
+                                orch.showUrlQuickSwitchPill(ctrl, desc, links, ctrl.value || '');
+                            }
+                        }
+                    } catch (e) {}
+                }
+                return;
+            }
 
             elementCooldown.set(ctrl, now);
             inFlightElements.add(ctrl);
@@ -4592,6 +4622,7 @@
                 chrome.storage.onChanged.addListener(onStorageChanged);
                 if (__csBridge) {
                     __csBridge.registerCleanup(() => {
+                        try { focusOrchestrator?.dismissUrlQuickSwitchPill?.(); } catch (e) {}
                         try { chrome.storage?.onChanged?.removeListener?.(onStorageChanged); } catch (e) {}
                     });
                 }

@@ -135,8 +135,10 @@ const UniversalFieldValidators = {
 
     url(value, context = {}) {
         const s = String(value ?? '').trim();
-        if (!s || s.length > 150 || /\s/.test(s)) return false;
-        if (!/^(https?:\/\/|www\.|@)/i.test(s)) return false;
+        if (!s || s.length > 180 || /\s/.test(s)) return false;
+        const isAtHandle = /^@[a-z0-9_.-]{2,}$/i.test(s);
+        const isHttpOrWww = /^(?:https?:\/\/|www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(s);
+        if (!isAtHandle && !isHttpOrWww) return false;
         if (context.usedValues instanceof Set) {
             const norm = s.toLowerCase().replace(/\/+$/, '');
             for (const used of context.usedValues) {
@@ -193,12 +195,19 @@ function validateFieldValue(fieldKeyOrIntent, value, context = {}) {
         years_of_experience: 'years_of_experience',
         yearsofexperience: 'years_of_experience',
         url: 'url',
+        generic_url: 'url',
         social_other: 'url',
         social_network: 'url',
         linkedin: 'url',
+        linkedin_url: 'url',
         github: 'url',
+        github_url: 'url',
+        gitlab: 'url',
+        gitlab_url: 'url',
         twitter: 'url',
+        twitter_url: 'url',
         portfolio: 'url',
+        portfolio_url: 'url',
         website: 'url',
         resume_url: 'url'
     };

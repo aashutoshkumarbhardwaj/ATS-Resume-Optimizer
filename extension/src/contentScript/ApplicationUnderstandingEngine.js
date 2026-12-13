@@ -1713,17 +1713,24 @@ class FieldClassifier {
             portfolio: {
                 patterns: [
                     'portfolio', 'portfolio url', 'portfolio link', 'portfolio website',
-                    'website', 'personal website', 'personal site', 'web portfolio',
-                    'online portfolio', 'your website', 'personal page', 'web url',
-                    'portfolio page', 'professional website'
+                    'personal website', 'personal site', 'web portfolio',
+                    'online portfolio', 'your website', 'personal page',
+                    'portfolio page', 'professional website', 'portfolio / website'
                 ],
-                confidence: 0.90
+                confidence: 0.92
             },
 
             twitter: {
                 patterns: [
                     'twitter', 'twitter handle', 'twitter profile', 'twitter username',
                     'twitter id', 'twitter url', 'twitter link', 'twitter account', 'x profile'
+                ],
+                confidence: 0.95
+            },
+
+            gitlab: {
+                patterns: [
+                    'gitlab', 'gitlab profile', 'gitlab url', 'gitlab link', 'gitlab username'
                 ],
                 confidence: 0.95
             },
@@ -1756,12 +1763,21 @@ class FieldClassifier {
             social_other: {
                 patterns: [
                     'other social', 'other social network', 'social network', 'social media',
-                    'social profile', 'social link', 'social media link',
-                    'github', 'twitter', 'portfolio', 'website',
-                    'x profile', 'x (fka twitter)'
+                    'social profile', 'social link', 'social media link', 'other social profile',
+                    'x (fka twitter)'
                 ],
                 exclude: ['linkedin'],
-                confidence: 0.92
+                confidence: 0.93
+            },
+
+            generic_url: {
+                patterns: [
+                    'url', 'website', 'website url', 'web url', 'link',
+                    'profile url', 'additional link', 'other url', 'personal link',
+                    'web link', 'homepage', 'home page'
+                ],
+                exclude: ['linkedin', 'github', 'gitlab', 'portfolio', 'other social', 'social network', 'social media', 'social profile', 'resume', 'cv'],
+                confidence: 0.90
             },
 
             // ==================== EXPERIENCE & SKILLS ====================
@@ -2205,10 +2221,33 @@ class FieldClassifier {
             'country-name': 'country',
             'organization': 'current_company',
             'organization-title': 'current_title',
-            'url': 'portfolio'
+            'url': 'generic_url'
         };
+        const rawLabel = String(field.label || '');
+        const rawPlaceholder = String(field.placeholder || '');
+        const rawAria = String(field.ariaLabel || '');
+        const rawNameId = `${field.name || ''} ${field.id || ''}`.replace(/[_-]+/g, ' ');
+        const fieldType = String(field.inputType || field.type || '').toLowerCase();
+        const combinedLinkCue = `${rawLabel} ${rawPlaceholder} ${rawAria} ${rawNameId}`.toLowerCase();
+
+        // Preserve platform-specific cues over generic autocomplete="url"
         const acToken = String(field.autocomplete || field.element?.getAttribute?.('autocomplete') || '').trim().toLowerCase().split(/\s+/).pop() || '';
-        if (acToken && acMap[acToken] && (!field.label || !/\bother\s*social\b/i.test(field.label))) {
+        if (acToken && acMap[acToken] && (!rawLabel || !/\bother\s*social\b/i.test(rawLabel))) {
+            if (acToken === 'url') {
+                if (this.hasBoundaryMatch(combinedLinkCue, 'linkedin')) {
+                    return { intent: 'linkedin', linkIntent: 'linkedin_url', confidence: 0.96, matchedPattern: 'autocomplete=url+linkedin' };
+                }
+                if (this.hasBoundaryMatch(combinedLinkCue, 'github')) {
+                    return { intent: 'github', linkIntent: 'github_url', confidence: 0.96, matchedPattern: 'autocomplete=url+github' };
+                }
+                if (this.hasBoundaryMatch(combinedLinkCue, 'twitter') || this.hasBoundaryMatch(combinedLinkCue, 'x profile')) {
+                    return { intent: 'twitter', linkIntent: 'twitter_url', confidence: 0.96, matchedPattern: 'autocomplete=url+twitter' };
+                }
+                if (this.hasBoundaryMatch(combinedLinkCue, 'portfolio')) {
+                    return { intent: 'portfolio', linkIntent: 'portfolio_url', confidence: 0.96, matchedPattern: 'autocomplete=url+portfolio' };
+                }
+                return { intent: 'generic_url', linkIntent: 'generic_url', confidence: 0.92, matchedPattern: 'autocomplete=url' };
+            }
             return {
                 intent: acMap[acToken],
                 confidence: 0.96,
@@ -2216,7 +2255,7 @@ class FieldClassifier {
             };
         }
 
-        const rawLabelOnly = String(field.label || '').toLowerCase();
+        const rawLabelOnly = rawLabel.toLowerCase();
         if (/\bcountry\b/i.test(rawLabelOnly) && !/\b(code|dial(?:ing)?|prefix|isd|calling|phone|mobile|tel|authorized|eligible|citizen)\b/i.test(rawLabelOnly)) {
             return {
                 intent: 'country',
@@ -2225,7 +2264,7 @@ class FieldClassifier {
             };
         }
 
-        const label = ((field.label || '') + ' ' + (field.placeholder || '') + ' ' + (field.ariaLabel || '')).toLowerCase();
+        const label = (rawLabel + ' ' + rawPlaceholder + ' ' + rawAria).toLowerCase();
 
         let bestMatch = null;
         let bestConfidence = 0;
@@ -2256,9 +2295,47 @@ class FieldClassifier {
             }
         }
 
-        // Return best match or unknown (strict threshold >= 0.75)
+        const linkIntentMap = {
+            linkedin: 'linkedin_url',
+            github: 'github_url',
+            twitter: 'twitter_url',
+            portfolio: 'portfolio_url',
+            generic_url: 'generic_url',
+            social_other: 'social_other',
+            gitlab: 'gitlab_url'
+        };
+
+        // Return best match or inspect URL HTML cues (type="url", name/id/placeholder containing url/website/portfolio/link/https://www.)
         if (bestMatch && bestMatch.confidence >= 0.75) {
+            if (linkIntentMap[bestMatch.intent]) {
+                bestMatch.linkIntent = linkIntentMap[bestMatch.intent];
+            }
             return bestMatch;
+        }
+
+        if (!this.hasBoundaryMatch(combinedLinkCue, 'company') && !this.hasBoundaryMatch(combinedLinkCue, 'school') && !this.hasBoundaryMatch(combinedLinkCue, 'email')) {
+            if (this.hasBoundaryMatch(combinedLinkCue, 'linkedin')) {
+                return { intent: 'linkedin', linkIntent: 'linkedin_url', confidence: 0.90, matchedPattern: 'attr=linkedin' };
+            }
+            if (this.hasBoundaryMatch(combinedLinkCue, 'github')) {
+                return { intent: 'github', linkIntent: 'github_url', confidence: 0.90, matchedPattern: 'attr=github' };
+            }
+            if (this.hasBoundaryMatch(combinedLinkCue, 'gitlab')) {
+                return { intent: 'gitlab', linkIntent: 'gitlab_url', confidence: 0.90, matchedPattern: 'attr=gitlab' };
+            }
+            if (this.hasBoundaryMatch(combinedLinkCue, 'twitter')) {
+                return { intent: 'twitter', linkIntent: 'twitter_url', confidence: 0.90, matchedPattern: 'attr=twitter' };
+            }
+            if (this.hasBoundaryMatch(combinedLinkCue, 'portfolio')) {
+                return { intent: 'portfolio', linkIntent: 'portfolio_url', confidence: 0.88, matchedPattern: 'attr=portfolio' };
+            }
+            const hasUrlHtmlCue = fieldType === 'url' ||
+                /(?:https?:\/\/|www\.)/i.test(rawPlaceholder) ||
+                /\b(?:url|website|portfolio|linkedin|github|twitter|gitlab|link)\b/i.test(rawNameId) ||
+                /\b(?:url|website|link|profile\s*url|additional\s*link|other\s*url)\b/i.test(label);
+            if (hasUrlHtmlCue) {
+                return { intent: 'generic_url', linkIntent: 'generic_url', confidence: 0.88, matchedPattern: 'url_html_cue' };
+            }
         }
 
         return {
