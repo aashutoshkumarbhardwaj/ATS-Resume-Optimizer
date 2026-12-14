@@ -118,6 +118,10 @@ class VirtualCursorEngine {
             host.setAttribute?.('popover', 'manual');
             if (host.style) {
                 host.style.cssText = 'position:fixed !important;inset:0 !important;pointer-events:none !important;background:transparent !important;overflow:visible !important;overscroll-behavior:auto !important;touch-action:auto !important;z-index:2147483647 !important;';
+                host.style.position = 'fixed';
+                host.style.pointerEvents = 'none';
+                host.style.background = 'transparent';
+                host.style.overflow = 'visible';
             }
         } catch (e) { }
         this.hostEl = host;

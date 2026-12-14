@@ -301,6 +301,9 @@ window.UnifiedAutofillButton = class {
                 if (typeof container.setAttribute === 'function') container.setAttribute('popover', 'manual');
                 if (container.style) {
                     container.style.cssText = 'pointer-events: none !important; background: transparent !important; overflow: visible !important; overscroll-behavior: auto !important;';
+                    container.style.pointerEvents = 'none';
+                    container.style.background = 'transparent';
+                    container.style.overflow = 'visible';
                 }
             } catch (e) { }
 
