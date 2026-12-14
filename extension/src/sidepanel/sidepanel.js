@@ -34,6 +34,101 @@ document.addEventListener('DOMContentLoaded', async () => {
     const captchaWarningBanner = document.getElementById('captchaWarningBanner');
     const planContainer = document.getElementById('planContainer');
 
+    // Account Auth Header Controls
+    const authSignedOutView = document.getElementById('authSignedOutView');
+    const authSignedInView = document.getElementById('authSignedInView');
+    const btnWebAccountSignIn = document.getElementById('btnWebAccountSignIn');
+    const btnOpenWebDashboard = document.getElementById('btnOpenWebDashboard');
+    const btnWebAccountSignOut = document.getElementById('btnWebAccountSignOut');
+    const authAccountName = document.getElementById('authAccountName');
+    const authSyncStatusPill = document.getElementById('authSyncStatusPill');
+
+    let currentAuthSession = null;
+    const clerkNeonSync = (typeof ClerkNeonSyncClient !== 'undefined')
+        ? new ClerkNeonSyncClient({
+            validatorFn: (fieldKey, _kind, val) => (typeof window.validateFieldValue === 'function' ? window.validateFieldValue(fieldKey, val) : true),
+            onStatusChange: (status, detail) => renderAuthSyncStatus(status, detail)
+        })
+        : null;
+
+    function renderAuthSyncStatus(status = 'idle', detail = '') {
+        if (!authSyncStatusPill) return;
+        const map = {
+            synced: { text: 'Synced', cls: 'badge-pill status-running' },
+            syncing: { text: 'Syncing...', cls: 'badge-pill status-idle' },
+            offline: { text: detail || 'Offline — cached', cls: 'badge-pill status-idle' },
+            error: { text: 'Offline — cached', cls: 'badge-pill status-idle' },
+            idle: { text: 'Synced', cls: 'badge-pill status-idle' }
+        };
+        const cfg = map[status] || map.idle;
+        authSyncStatusPill.textContent = cfg.text;
+        authSyncStatusPill.className = cfg.cls;
+    }
+
+    function renderAccountAuthUI(session = null) {
+        currentAuthSession = session && session.token && session.user?.id ? session : null;
+        if (currentAuthSession) {
+            if (authSignedOutView) authSignedOutView.classList.add('hidden');
+            if (authSignedInView) authSignedInView.classList.remove('hidden');
+            if (authAccountName) {
+                authAccountName.textContent = currentAuthSession.user.email || currentAuthSession.user.fullName || 'Connected Account';
+            }
+            if (joborbitSyncStatusBadge) {
+                joborbitSyncStatusBadge.textContent = 'Connected';
+                joborbitSyncStatusBadge.className = 'badge-pill status-running';
+            }
+            if (joborbitUserEmail) {
+                joborbitUserEmail.textContent = `Logged in: ${currentAuthSession.user.email || currentAuthSession.user.fullName || 'Active Account'}`;
+            }
+            if (btnJobOrbitLogin) btnJobOrbitLogin.textContent = 'Connected';
+        } else {
+            if (authSignedOutView) authSignedOutView.classList.remove('hidden');
+            if (authSignedInView) authSignedInView.classList.add('hidden');
+            if (joborbitSyncStatusBadge) {
+                joborbitSyncStatusBadge.textContent = 'Disconnected';
+                joborbitSyncStatusBadge.className = 'badge-pill status-idle';
+            }
+            if (joborbitUserEmail) {
+                joborbitUserEmail.textContent = 'Sign in to sync applications and resume profiles.';
+            }
+            if (btnJobOrbitLogin) btnJobOrbitLogin.textContent = 'Sign in with Web Account';
+        }
+    }
+
+    if (btnWebAccountSignIn) {
+        btnWebAccountSignIn.addEventListener('click', () => {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                chrome.runtime.sendMessage({ type: 'START_REDIRECT_LOGIN' }, () => {
+                    void chrome.runtime?.lastError;
+                });
+            }
+        });
+    }
+
+    if (btnOpenWebDashboard) {
+        btnOpenWebDashboard.addEventListener('click', () => {
+            const cfg = (typeof JobOrbitAuthConfig !== 'undefined') ? JobOrbitAuthConfig : { WEB_APP_ORIGIN: 'http://localhost:3000', DASHBOARD_PATH: '/' };
+            const url = `${(cfg.WEB_APP_ORIGIN || 'http://localhost:3000').replace(/\/+$/, '')}${cfg.DASHBOARD_PATH || '/'}`;
+            if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+                chrome.tabs.create({ url });
+            }
+        });
+    }
+
+    if (btnWebAccountSignOut) {
+        btnWebAccountSignOut.addEventListener('click', () => {
+            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                chrome.runtime.sendMessage({ type: 'SIGN_OUT' }, () => {
+                    void chrome.runtime?.lastError;
+                    currentProfile = {};
+                    renderAccountAuthUI(null);
+                    renderAuthSyncStatus('idle');
+                    appendLog('Signed out and cleared user-scoped cache.', 'info');
+                });
+            }
+        });
+    }
+
     // Tab 1 Controls
     const btnPinSidePanel = document.getElementById('btnPinSidePanel');
     const btnRunAutonomousAgent = document.getElementById('btnRunAutonomousAgent');
@@ -737,6 +832,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 performAutoCloseCleanup(msg.reason || 'left_job_site', { shouldCloseWindow: true });
                 return;
             }
+            if (msg.type === 'AUTH_SESSION_UPDATED') {
+                renderAccountAuthUI(msg.session || null);
+                if (msg.session && clerkNeonSync) {
+                    void clerkNeonSync.pullLatestFromNeon({ session: msg.session });
+                }
+                return;
+            }
             if (msg.type === 'AGENT_PROGRESS' || msg.type === 'AGENT_STATE_CHANGE') {
                 updateProgressUI(msg);
             } else if (msg.type === 'AGENT_SESSION_UPDATE' && msg.session) {
@@ -766,6 +868,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             storageChangedTimer = setTimeout(() => {
                 const keys = new Set(pendingChangedKeys);
                 pendingChangedKeys.clear();
+                if (keys.has('authSession') && changes.authSession) {
+                    renderAccountAuthUI(changes.authSession.newValue || null);
+                }
                 if (keys.has('focusAutofillSettings') && changes.focusAutofillSettings?.newValue) {
                     focusAutofillSettings = normalizeFocusSettingsObj(changes.focusAutofillSettings.newValue);
                     if (activeTabName === 'tab-agent') refreshFocusAutofillUI();
@@ -2138,6 +2243,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             activePersona: currentProfile,
             profile: currentProfile
         });
+        if (clerkNeonSync && currentAuthSession?.token) {
+            clerkNeonSync.schedulePush(() => ({ profile: currentProfile }), 800);
+        }
         if (chrome.storage.sync) {
             chrome.storage.sync.set({
                 autofillProfile: currentProfile,
@@ -2554,17 +2662,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     btnJobOrbitLogin.addEventListener('click', () => {
-        chrome.tabs.create({ url: 'https://job-orbit-flax.vercel.app/login?ext=true' });
+        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+            chrome.runtime.sendMessage({ type: 'START_REDIRECT_LOGIN' }, () => { void chrome.runtime?.lastError; });
+        }
     });
 
     btnJobOrbitSync.addEventListener('click', async () => {
-        appendLog('Syncing with Job Orbit cloud storage...', 'info');
+        appendLog('Syncing with Neon cloud storage...', 'info');
         btnJobOrbitSync.textContent = 'Syncing...';
-        setTimeout(() => {
-            btnJobOrbitSync.textContent = 'Synced!';
-            setTimeout(() => btnJobOrbitSync.textContent = 'Sync Now', 1500);
-            appendLog('Cloud synchronization complete.', 'success');
-        }, 800);
+        if (clerkNeonSync && currentAuthSession?.token) {
+            await clerkNeonSync.pushProfileToNeon(currentProfile, { session: currentAuthSession, force: true });
+            await clerkNeonSync.pullLatestFromNeon({ session: currentAuthSession });
+        }
+        btnJobOrbitSync.textContent = 'Synced!';
+        setTimeout(() => btnJobOrbitSync.textContent = 'Sync Now', 1500);
+        appendLog('Cloud synchronization complete.', 'success');
     });
 
     btnClearAuditLogs.addEventListener('click', () => {
@@ -2811,10 +2923,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         const bootT0 = typeof performance !== 'undefined' ? performance.now() : 0;
         try {
             const [lightData, sessData] = await Promise.all([
-                chrome.storage.local.get(['activePersona', 'autofillProfile', 'focusAutofillSettings']),
+                chrome.storage.local.get(['activePersona', 'autofillProfile', 'focusAutofillSettings', 'authSession']),
                 (chrome.storage?.session?.get ? chrome.storage.session.get(['jobOrbitAgentState', 'sidePanelPinned']).catch(() => ({})) : Promise.resolve({}))
             ]);
             currentProfile = Object.assign({}, lightData?.autofillProfile || {}, lightData?.activePersona || {});
+            renderAccountAuthUI(lightData?.authSession || null);
             if (lightData?.focusAutofillSettings) {
                 focusAutofillSettings = normalizeFocusSettingsObj(lightData.focusAutofillSettings);
             }
@@ -2838,6 +2951,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             setupProfileAutoSave();
             syncTabStateAndScan(false);
             refreshFocusAutofillUI();
+            if (currentAuthSession?.token && clerkNeonSync) {
+                void clerkNeonSync.pullLatestFromNeon({ session: currentAuthSession });
+            }
         }, 150);
     }));
 });

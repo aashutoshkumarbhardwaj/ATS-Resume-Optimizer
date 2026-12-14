@@ -350,9 +350,31 @@ class AutonomousAgentOrchestrator {
         if (!this.isRunning || this.state === 'STOPPED' || this.state === 'IDLE') return false;
         if (this.state === 'RUNNING') {
             this.setState('PAUSED_MANUAL', 'Agent paused by user', '⏸');
+            this._dismissWorkdayPopupsOnce();
             return true;
         }
         return false;
+    }
+
+    _getScrollGate() {
+        if (this.executionGate) return this.executionGate;
+        if (typeof window !== 'undefined' && window.ExecutionGateController?.getShared) {
+            return window.ExecutionGateController.getShared();
+        }
+        if (typeof require === 'function') {
+            try { return require('./ExecutionGateController.js').ExecutionGateController.getShared(); } catch (e) {}
+        }
+        return null;
+    }
+
+    _dismissWorkdayPopupsOnce() {
+        try {
+            const GateCls = (typeof window !== 'undefined' && window.ExecutionGateController) ||
+                (typeof require === 'function' ? (() => { try { return require('./ExecutionGateController.js').ExecutionGateController; } catch (e) { return null; } })() : null);
+            if (GateCls && typeof GateCls.dismissExpandedWorkdayListboxes === 'function') {
+                GateCls.dismissExpandedWorkdayListboxes();
+            }
+        } catch (e) { }
     }
 
     _findFieldIndexInOrdered(targetEl) {
@@ -2641,8 +2663,7 @@ class AutonomousAgentOrchestrator {
                 console.log(`[AgentOrchestrator] ✅ Selecting dropdown item: "${optText}"`);
                 this.cursor.setStatus(`Selected: "${optText}"`, '🎯', 'moving');
 
-                if (typeof bestOption.scrollIntoView === 'function') {
-                    bestOption.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                if (this.scrollIfNeeded(bestOption)) {
                     await this.cursor.sleep(40);
                 }
 
@@ -4175,7 +4196,7 @@ class AutonomousAgentOrchestrator {
         const chosenText = picked.text;
         const chosenClean = this._normalizeDropdownText(chosenText, cleanLabel).stripped;
 
-        try { matchedOption.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch (e) { }
+        try { this.scrollIfNeeded(matchedOption); } catch (e) { }
         if (this.cursor) {
             await this.cursor.moveTo?.(matchedOption);
             this.cursor.highlightElement?.(matchedOption);
@@ -4503,10 +4524,9 @@ class AutonomousAgentOrchestrator {
                 const optText = (matchedOption.textContent || '').trim();
                 this.cursor.setStatus(`Selecting: "${optText}"...`, '🎯', 'moving');
 
-                // SCROLL DOWN into view if inside an overflowing / scrollable container
+                // SCROLL DOWN into view ONLY if permitted by ExecutionGateController.safeScrollIntoView
                 const scrollParent = this.getScrollableParent(matchedOption);
-                if (scrollParent) {
-                    matchedOption.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                if (scrollParent && this.scrollIfNeeded(matchedOption)) {
                     await this.cursor.sleep(300);
                 }
 
@@ -5046,23 +5066,13 @@ class AutonomousAgentOrchestrator {
     }
 
     /**
-     * Scroll element into view ONLY if it sits outside the comfortable viewport band [80px, innerHeight - 100px].
-     * Prevents erratic up-and-down page jumping.
+     * Scroll element into view via shared ExecutionGateController.safeScrollIntoView:
+     * requires status === 'RUNNING', honors 2.5s user-scroll cooldown, 64px viewport band, and block: 'nearest'.
      */
     scrollIfNeeded(el) {
-        if (!el || typeof el.getBoundingClientRect !== 'function') return false;
-        const rect = el.getBoundingClientRect();
-        const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
-        const topMargin = 80;
-        const bottomMargin = Math.max(topMargin + 40, vh - 100);
-        if (rect.top >= topMargin && rect.bottom <= bottomMargin) {
-            return false;
-        }
-        if (typeof el.scrollIntoView === 'function') {
-            try {
-                el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-                return true;
-            } catch (e) { }
+        const gate = this._getScrollGate();
+        if (gate && typeof gate.safeScrollIntoView === 'function') {
+            return gate.safeScrollIntoView(el);
         }
         return false;
     }
@@ -5769,10 +5779,11 @@ class AutonomousAgentOrchestrator {
                 return txt === targetText || txt.includes(targetText) || (tokens.length > 0 && tokens.some(t => txt.includes(t)));
             });
             if (match) {
-                if (typeof match.scrollIntoView === 'function') match.scrollIntoView({ block: 'center' });
+                this.scrollIfNeeded(match);
                 return match;
             }
-            if (typeof container.scrollTop === 'number') {
+            const gate = this._getScrollGate();
+            if (typeof container.scrollTop === 'number' && (!gate || gate.canProgrammaticScroll?.())) {
                 container.scrollTop += 180;
                 await this.cursor.sleep(50);
             } else {
@@ -5887,6 +5898,7 @@ class AutonomousAgentOrchestrator {
         waiters.forEach(fn => { try { fn(); } catch (e) { } });
         this.currentWaitingField = null;
         this.setState('STOPPED', 'Agent stopped.', '⏹');
+        this._dismissWorkdayPopupsOnce();
         this.emitProgress('stopped', 'Agent stopped.', { isRunning: false, done: true, state: 'STOPPED', status: 'STOPPED' });
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
             chrome.runtime.sendMessage({ type: 'CDP_DETACH' }).catch(() => { });

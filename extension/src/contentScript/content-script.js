@@ -2713,8 +2713,9 @@
             initialTop = rect.top;
 
             indicator.style.transition = 'none';
-            window.addEventListener('touchmove', onTouchMove, { passive: false });
-            window.addEventListener('touchend', onTouchEnd);
+            indicator.style.touchAction = 'none';
+            window.addEventListener('touchmove', onTouchMove, { passive: true });
+            window.addEventListener('touchend', onTouchEnd, { passive: true });
         };
 
         const onTouchMove = (e) => {
@@ -2724,7 +2725,6 @@
 
             if (Math.hypot(dx, dy) > 4) {
                 hasDragged = true;
-                e.preventDefault();
             }
 
             const rect = indicator.getBoundingClientRect();
@@ -4640,6 +4640,7 @@
             document.addEventListener('input', onManualInput, { capture: true, passive: true });
         }
 
+        window.ExecutionGateController?.initUserScrollTracker?.();
         const api = {
             applySettings,
             getStatus,

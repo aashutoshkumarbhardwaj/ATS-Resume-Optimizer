@@ -999,9 +999,10 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
             await this.ensureResumeSelected(activeModal);
             await this.fillModalStep(activeModal, { ...jobContext, company, jobTitle });
 
-            // Scroll modal content down so buttons and bottom fields are in full view
+            // Scroll modal content down ONLY if ExecutionGateController allows programmatic scrolling
             const modalContent = activeModal.querySelector('.jobs-easy-apply-content, .artdeco-modal__content');
-            if (modalContent && typeof modalContent.scrollTo === 'function') {
+            const gateScroll = this.executionGate || (typeof window !== 'undefined' ? window.ExecutionGateController?.getShared?.() : null);
+            if (modalContent && (!gateScroll || gateScroll.canProgrammaticScroll?.()) && typeof modalContent.scrollTo === 'function') {
                 modalContent.scrollTo({ top: modalContent.scrollHeight, behavior: 'smooth' });
             }
             await this.humanDelay(200, 350);
@@ -1013,7 +1014,8 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                     await this.recordJobToKanban(company, jobTitle, window.location.href, 'ready_for_review');
                     return { status: 'ready_for_review', company, jobTitle };
                 }
-                if (typeof submitBtn.scrollIntoView === 'function') submitBtn.scrollIntoView({ block: 'center' });
+                if (gateScroll?.safeScrollIntoView) gateScroll.safeScrollIntoView(submitBtn);
+                else if (typeof submitBtn.scrollIntoView === 'function') submitBtn.scrollIntoView({ block: 'nearest' });
                 if (orch.cursor) await orch.cursor.moveTo(submitBtn);
                 await orch.trustedClick(submitBtn);
                 if (typeof submitBtn.click === 'function') submitBtn.click();
@@ -1043,7 +1045,8 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 return { status: 'stuck_no_next_btn', company, jobTitle };
             }
 
-            if (typeof nextOrReviewBtn.scrollIntoView === 'function') nextOrReviewBtn.scrollIntoView({ block: 'center' });
+            if (gateScroll?.safeScrollIntoView) gateScroll.safeScrollIntoView(nextOrReviewBtn);
+            else if (typeof nextOrReviewBtn.scrollIntoView === 'function') nextOrReviewBtn.scrollIntoView({ block: 'nearest' });
             if (orch.cursor) await orch.cursor.moveTo(nextOrReviewBtn);
             await orch.trustedClick(nextOrReviewBtn);
             if (typeof nextOrReviewBtn.click === 'function') nextOrReviewBtn.click();
@@ -1182,8 +1185,11 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                     card.querySelector?.('a.job-card-container__link, a.job-card-list__title--link, a[href*="/jobs/view/"], a[href*="currentJobId="]') ||
                     card;
 
-                // Keep scrolling strictly nearest within list container to prevent scrolling to page footer
-                if (typeof card.scrollIntoView === 'function') {
+                // Keep scrolling strictly nearest via safeScrollIntoView
+                const gateCard = this.executionGate || (typeof window !== 'undefined' ? window.ExecutionGateController?.getShared?.() : null);
+                if (gateCard?.safeScrollIntoView) {
+                    gateCard.safeScrollIntoView(card);
+                } else if (typeof card.scrollIntoView === 'function') {
                     card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 }
                 if (orch.cursor) await orch.cursor.moveTo(clickTarget);
@@ -1223,9 +1229,10 @@ var LinkedInEasyApplyAgent = (typeof window !== 'undefined' && window.LinkedInEa
                 await this.humanDelay(1200, 2000);
             }
 
-            // Trigger LinkedIn lazy-loading by scrolling ONLY the search list container
+            // Trigger LinkedIn lazy-loading by scrolling ONLY the search list container (respecting user scroll cooldown)
             const listContainer = this.queryAllDeep('.jobs-search-results-list, .scaffold-layout__list')[0];
-            if (listContainer && typeof listContainer.scrollBy === 'function') {
+            const gateList = this.executionGate || (typeof window !== 'undefined' ? window.ExecutionGateController?.getShared?.() : null);
+            if (listContainer && (!gateList || gateList.canProgrammaticScroll?.()) && typeof listContainer.scrollBy === 'function') {
                 listContainer.scrollBy({ top: 500, behavior: 'smooth' });
                 await this.humanDelay(700, 1200);
             }

@@ -227,11 +227,11 @@ window.UnifiedAutofillButton = class {
 
         document.addEventListener('focusin', onFocusIn, true);
         document.addEventListener('click', onDocClick, true);
-        document.addEventListener('keydown', onKeyDown, true);
+        document.addEventListener('keydown', onKeyDown, { capture: true, passive: true });
         this._teardownCleanups.push(() => {
             try { document.removeEventListener('focusin', onFocusIn, true); } catch (e) { }
             try { document.removeEventListener('click', onDocClick, true); } catch (e) { }
-            try { document.removeEventListener('keydown', onKeyDown, true); } catch (e) { }
+            try { document.removeEventListener('keydown', onKeyDown, { capture: true }); } catch (e) { }
         });
     }
 
@@ -299,7 +299,9 @@ window.UnifiedAutofillButton = class {
             container.id = this.buttonId;
             try {
                 if (typeof container.setAttribute === 'function') container.setAttribute('popover', 'manual');
-                if (container.style) container.style.pointerEvents = 'none';
+                if (container.style) {
+                    container.style.cssText = 'pointer-events: none !important; background: transparent !important; overflow: visible !important; overscroll-behavior: auto !important;';
+                }
             } catch (e) { }
 
             // Create shadow DOM for style isolation
@@ -331,6 +333,7 @@ window.UnifiedAutofillButton = class {
                 :host::backdrop {
                     display: none !important;
                     background: transparent !important;
+                    pointer-events: none !important;
                 }
                 
                 .button-wrapper {
@@ -573,7 +576,7 @@ window.UnifiedAutofillButton = class {
                     background: rgba(255, 255, 255, 0.98);
                     border: 1px solid #E5E2DC;
                     border-radius: 999px;
-                    pointer-events: auto;
+                    pointer-events: none;
                     box-shadow: 0 4px 12px rgba(31, 30, 29, 0.12);
                     cursor: pointer;
                     color: #1F1E1D;
@@ -590,14 +593,17 @@ window.UnifiedAutofillButton = class {
                 }
 
                 .button-wrapper.is-minimized {
-                    display: none;
+                    display: none !important;
+                    pointer-events: none !important;
                 }
 
                 .minimized-pill.is-visible {
                     display: flex;
+                    pointer-events: auto;
                 }
                 
                 .toast-notification {
+                    display: none;
                     position: absolute;
                     bottom: 48px;
                     right: 0;
@@ -612,13 +618,15 @@ window.UnifiedAutofillButton = class {
                     opacity: 0;
                     transform: translateY(8px);
                     transition: all 0.25s ease;
-                    pointer-events: none;
+                    pointer-events: none !important;
                     white-space: nowrap;
                 }
                 
                 .toast-notification.show {
+                    display: block;
                     opacity: 1;
                     transform: translateY(0);
+                    pointer-events: none !important;
                 }
                 
                 .hidden {

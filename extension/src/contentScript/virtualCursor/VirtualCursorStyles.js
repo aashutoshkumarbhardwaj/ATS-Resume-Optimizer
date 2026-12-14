@@ -18,6 +18,8 @@ const VirtualCursorStyles = `
     border: none !important;
     background: transparent !important;
     pointer-events: none !important;
+    overscroll-behavior: auto !important;
+    touch-action: auto !important;
     z-index: 2147483647 !important;
     overflow: visible !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -26,13 +28,24 @@ const VirtualCursorStyles = `
 :host::backdrop {
     display: none !important;
     background: transparent !important;
+    pointer-events: none !important;
 }
 
 .dialogue-layer {
+    display: none;
     position: fixed;
     inset: 0;
-    pointer-events: none;
+    background: transparent !important;
+    pointer-events: none !important;
+    overscroll-behavior: auto !important;
+    touch-action: auto !important;
+    overflow: visible !important;
     z-index: 2147483647;
+}
+
+.dialogue-layer.is-open {
+    display: block;
+    pointer-events: none !important;
 }
 
 .virtual-cursor-container {

@@ -564,7 +564,7 @@
                     const listContainer = typeof document !== 'undefined'
                         ? document.querySelector?.('.jobs-search-results-list, .scaffold-layout__list, .jobs-search__results-list')
                         : null;
-                    if (listContainer && typeof listContainer.scrollBy === 'function' && processedAnyOnScan) {
+                    if (listContainer && (!this.executionGate || this.executionGate.canProgrammaticScroll?.()) && typeof listContainer.scrollBy === 'function' && processedAnyOnScan) {
                         listContainer.scrollBy({ top: 550, behavior: 'smooth' });
                         await this.simulator.abortableSleep(800, signal);
                         const afterScrollCards = this.scanVisibleJobCards();

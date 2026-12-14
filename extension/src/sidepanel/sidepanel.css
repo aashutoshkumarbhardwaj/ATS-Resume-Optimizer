@@ -267,6 +267,90 @@ body {
     border-color: rgba(217, 119, 87, 0.35);
 }
 
+/* Account Auth & Sync Header Bar */
+.account-auth-bar {
+    background-color: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 6px 14px;
+    font-size: 11.5px;
+}
+
+.auth-bar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.auth-bar-row.hidden {
+    display: none;
+}
+
+.auth-guest-label {
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+.auth-user-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.auth-user-name {
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 140px;
+}
+
+.auth-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.btn-auth-primary {
+    background-color: var(--accent-terracotta);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.btn-auth-primary:hover {
+    background-color: var(--accent-hover);
+}
+
+.btn-auth-link {
+    background: transparent;
+    color: var(--accent-terracotta);
+    border: 1px solid rgba(217, 119, 87, 0.35);
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.btn-auth-secondary {
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
 /* Navigation Tabs */
 .claude-nav {
     display: flex;

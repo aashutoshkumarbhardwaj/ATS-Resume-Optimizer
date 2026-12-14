@@ -227,17 +227,12 @@
                     : new Promise(r => setTimeout(r, ms));
             };
 
-            // Scroll option container into view ONLY if outside comfortable viewport bounds
+            // Scroll option container into view ONLY when gate is RUNNING, not fighting user scroll, and outside 64px band
             const scrollEl = clickTargetEl || ariaRadioEl || inputEl;
             try {
-                if (scrollEl && typeof scrollEl.getBoundingClientRect === 'function') {
-                    const r = scrollEl.getBoundingClientRect();
-                    const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
-                    if (r.top < 80 || r.bottom > Math.max(120, vh - 100)) {
-                        scrollEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-                    }
-                } else {
-                    scrollEl?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                const gate = this.executionGate || (typeof window !== 'undefined' ? window.ExecutionGateController?.getShared?.() : null);
+                if (gate && typeof gate.safeScrollIntoView === 'function') {
+                    gate.safeScrollIntoView(scrollEl);
                 }
             } catch (e) { }
 

@@ -116,7 +116,9 @@ class VirtualCursorEngine {
         try {
             host.setAttribute?.('data-agent-virtual-cursor', 'true');
             host.setAttribute?.('popover', 'manual');
-            if (host.style) host.style.pointerEvents = 'none';
+            if (host.style) {
+                host.style.cssText = 'position:fixed !important;inset:0 !important;pointer-events:none !important;background:transparent !important;overflow:visible !important;overscroll-behavior:auto !important;touch-action:auto !important;z-index:2147483647 !important;';
+            }
         } catch (e) { }
         this.hostEl = host;
         this.shadowRoot = host.attachShadow({ mode: 'open' });
@@ -151,15 +153,18 @@ class VirtualCursorEngine {
             </div>
         `;
 
-        // Mount interactive prompt container at ShadowRoot top level with explicit viewport position:fixed
+        // Mount interactive prompt container at ShadowRoot top level hidden by default with pass-through pointer-events
         this.dialogueContainer = document.createElement('div');
         this.dialogueContainer.id = 'dialogue-container';
         this.dialogueContainer.className = 'dialogue-layer';
         if (this.dialogueContainer.style) {
+            this.dialogueContainer.style.display = 'none';
             this.dialogueContainer.style.position = 'fixed';
             this.dialogueContainer.style.inset = '0';
             this.dialogueContainer.style.width = '100vw';
             this.dialogueContainer.style.height = '100vh';
+            this.dialogueContainer.style.background = 'transparent';
+            this.dialogueContainer.style.overflow = 'visible';
             this.dialogueContainer.style.zIndex = '2147483647';
             this.dialogueContainer.style.pointerEvents = 'none';
         }
@@ -235,6 +240,15 @@ class VirtualCursorEngine {
         }
         if (shouldHideCursor) {
             this.clearHighlight();
+            if (!waitingForUser && !this.activeAskController && this.dialogueContainer) {
+                try {
+                    this.dialogueContainer.classList?.remove?.('is-open');
+                    if (this.dialogueContainer.style) {
+                        this.dialogueContainer.style.display = 'none';
+                        this.dialogueContainer.style.pointerEvents = 'none';
+                    }
+                } catch (e) { }
+            }
         }
     }
 
@@ -287,52 +301,35 @@ class VirtualCursorEngine {
         }
     }
 
-    scrollIfNeeded(el) {
-        if (this.executionGate && (this.executionGate.status === 'PAUSED' || this.executionGate.status === 'STOPPED')) return false;
-        if (!el || typeof el.getBoundingClientRect !== 'function') return false;
-        const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
-        const topMargin = 80;
-        const bottomMargin = Math.max(topMargin + 40, vh - 100);
-        const rect = el.getBoundingClientRect();
-        if (rect.top >= topMargin && rect.bottom <= bottomMargin) {
-            return false; // Already comfortably visible — do NOT scroll
+    _getSharedGate() {
+        if (this.executionGate) return this.executionGate;
+        if (typeof window !== 'undefined' && window.ExecutionGateController?.getShared) {
+            return window.ExecutionGateController.getShared();
         }
-        if (typeof el.scrollIntoView === 'function') {
-            try {
-                el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-                return true;
-            } catch (e) { }
+        if (typeof require === 'function') {
+            try { return require('../agent/ExecutionGateController.js').ExecutionGateController.getShared(); } catch (e) { }
+        }
+        return null;
+    }
+
+    scrollIfNeeded(el) {
+        const gate = this._getSharedGate();
+        if (gate && typeof gate.safeScrollIntoView === 'function') {
+            return gate.safeScrollIntoView(el);
         }
         return false;
     }
 
     /**
-     * Calmly and smoothly ensure an element is comfortably visible inside the safe viewport band
-     * (avoiding sticky top headers [0..80px] and floating bottom bars [vh-100..vh]).
+     * Calmly and smoothly ensure an element is comfortably visible via safeScrollIntoView
+     * (honoring RUNNING state, 2.5s user-scroll cooldown, 64px band, and block: 'nearest').
      */
     async ensureElementInView(target) {
-        if (this.executionGate && (this.executionGate.status === 'PAUSED' || this.executionGate.status === 'STOPPED')) return;
-        if (!target || typeof target.getBoundingClientRect !== 'function') return;
-
-        const vh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number') ? window.innerHeight : 800;
-        const topMargin = 80;
-        const bottomMargin = Math.max(topMargin + 40, vh - 100);
-        const rect = target.getBoundingClientRect();
-
-        // 1. If element is comfortably inside the safe viewport band, DO NOT SCROLL AT ALL
-        if (rect.top >= topMargin && rect.bottom <= bottomMargin) {
-            return;
-        }
-
-        // 2. Scroll only enough to bring element cleanly into view without erratic jumping
-        if (typeof target.scrollIntoView === 'function') {
-            target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-            await this.sleep(180);
-        } else if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
-            const delta = rect.top < topMargin ? (rect.top - topMargin) : (rect.bottom - bottomMargin);
-            window.scrollBy({ top: delta, behavior: 'smooth' });
+        const didScroll = this.scrollIfNeeded(target);
+        if (didScroll) {
             await this.sleep(180);
         }
+        return didScroll;
     }
 
     /**
@@ -360,11 +357,11 @@ class VirtualCursorEngine {
             return { x, y, unobstructed: true, hitEl };
         }
 
-        // Obscured (likely by sticky header or floating bar) — nudge scroll and re-test
-        if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
-            const vh = window.innerHeight || 800;
-            const nudge = y < 120 ? -120 : (y > vh - 120 ? 120 : -80);
-            window.scrollBy({ top: nudge, behavior: 'instant' });
+        // Obscured (likely by sticky header or floating bar) — nudge scroll ONLY if safeScrollWindowBy permits
+        const gate = this._getSharedGate();
+        const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 800;
+        const nudge = y < 120 ? -120 : (y > vh - 120 ? 120 : -80);
+        if (gate && typeof gate.safeWindowScrollBy === 'function' && gate.safeWindowScrollBy(nudge, { behavior: 'instant' })) {
             await this.sleep(60);
             const rect = targetElement.getBoundingClientRect();
             const nx = rect.left + Math.max(8, Math.min(rect.width / 2, rect.width - 8));
@@ -719,9 +716,8 @@ class VirtualCursorEngine {
         let prevBoxShadow = '';
         if (targetEl) {
             try {
-                if (typeof targetEl.scrollIntoView === 'function') {
-                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-                    await new Promise(r => setTimeout(r, 160));
+                if (this.scrollIfNeeded(targetEl)) {
+                    await new Promise(r => setTimeout(r, 140));
                 }
                 if (targetEl.style) {
                     prevOutline = targetEl.style.outline || '';
@@ -755,9 +751,12 @@ class VirtualCursorEngine {
                 return;
             }
 
+            this.dialogueContainer.classList?.add?.('is-open');
             if (this.dialogueContainer.style) {
+                this.dialogueContainer.style.display = 'block';
                 this.dialogueContainer.style.position = 'fixed';
                 this.dialogueContainer.style.inset = '0';
+                this.dialogueContainer.style.pointerEvents = 'none';
                 this.dialogueContainer.style.zIndex = '2147483647';
             }
 
@@ -854,6 +853,16 @@ class VirtualCursorEngine {
                 }
                 restoreTargetHighlight();
                 try { card.remove?.(); } catch (e) { }
+                try {
+                    if (this.dialogueContainer) {
+                        this.dialogueContainer.innerHTML = '';
+                        this.dialogueContainer.classList?.remove?.('is-open');
+                        if (this.dialogueContainer.style) {
+                            this.dialogueContainer.style.display = 'none';
+                            this.dialogueContainer.style.pointerEvents = 'none';
+                        }
+                    }
+                } catch (e) { }
                 resolve(val);
             };
 
@@ -929,19 +938,36 @@ class VirtualCursorEngine {
                 </div>
             `;
 
+            this.dialogueContainer.classList?.add?.('is-open');
+            if (this.dialogueContainer.style) {
+                this.dialogueContainer.style.display = 'block';
+                this.dialogueContainer.style.pointerEvents = 'none';
+            }
             this.dialogueContainer.innerHTML = '';
             this.dialogueContainer.appendChild(card);
 
             const submitBtn = card.querySelector('#agent-review-submit-btn');
             const manualBtn = card.querySelector('#agent-review-manual-btn');
 
+            const closeReviewCard = () => {
+                try { card.remove(); } catch (e) {}
+                if (this.dialogueContainer) {
+                    this.dialogueContainer.innerHTML = '';
+                    this.dialogueContainer.classList?.remove?.('is-open');
+                    if (this.dialogueContainer.style) {
+                        this.dialogueContainer.style.display = 'none';
+                        this.dialogueContainer.style.pointerEvents = 'none';
+                    }
+                }
+            };
+
             submitBtn.addEventListener('click', () => {
-                card.remove();
+                closeReviewCard();
                 resolve(true); // User approves auto-submit
             });
 
             manualBtn.addEventListener('click', () => {
-                card.remove();
+                closeReviewCard();
                 resolve(false); // User will submit manually
             });
         });
@@ -1010,6 +1036,16 @@ class VirtualCursorEngine {
             this.activeAskController = null;
         }
         this.clearHighlight();
+        if (this.dialogueContainer) {
+            try {
+                this.dialogueContainer.innerHTML = '';
+                this.dialogueContainer.classList?.remove?.('is-open');
+                if (this.dialogueContainer.style) {
+                    this.dialogueContainer.style.display = 'none';
+                    this.dialogueContainer.style.pointerEvents = 'none';
+                }
+            } catch (e) { }
+        }
         if (this.hudEl) this.hudEl.classList.add('hidden');
     }
 

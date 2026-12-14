@@ -93,6 +93,12 @@ try {
     console.error('[ServiceWorker] ⚠️ Failed to load storageCleanup:', error.message);
 }
 
+try {
+    importScripts('../shared/authConfig.js', '../shared/clerkNeonSync.js');
+} catch (error) {
+    console.warn('[ServiceWorker] ⚠️ Clerk/Neon shared scripts notice:', error.message);
+}
+
 console.log('[ServiceWorker] Module availability:', ModuleAvailability);
 
 // Import config - CONFIG object will be available globally if config.js is loaded
@@ -110,6 +116,227 @@ const tabJobPortalCache = new Map();
 const manualOpenedTabs = new Set();
 let lastActiveJobContext = { tabId: null, hostname: '', isJobPortal: false, url: '' };
 let _tabSwitchDebounceTimer = null;
+
+// Clerk Redirect Auth + Neon Sync Controller State
+let _pendingAuthFallback = null;
+let _inFlightTokenRefresh = null;
+const _refreshWaiters = [];
+const _swClerkNeonSync = (typeof ClerkNeonSyncClient !== 'undefined')
+    ? new ClerkNeonSyncClient()
+    : null;
+
+function _getSwAuthConfig() {
+    if (typeof JobOrbitAuthConfig !== 'undefined') return JobOrbitAuthConfig;
+    if (typeof globalThis !== 'undefined' && globalThis.JobOrbitAuthConfig) return globalThis.JobOrbitAuthConfig;
+    return {
+        WEB_APP_ORIGIN: 'http://localhost:3000',
+        ALLOWED_WEB_APP_ORIGINS: ['http://localhost:3000', 'https://job-orbit-flax.vercel.app'],
+        AUTH_REDIRECT_PATH: '/auth/extension',
+        TOKEN_REFRESH_THRESHOLD_MS: 30000,
+        isAllowedWebOrigin: (origin) => Boolean(origin && ['http://localhost:3000', 'https://job-orbit-flax.vercel.app'].includes(String(origin).toLowerCase()))
+    };
+}
+
+function generateAuthNonce() {
+    try {
+        if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+            const bytes = new Uint8Array(16);
+            crypto.getRandomValues(bytes);
+            return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        }
+    } catch (e) {}
+    return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+async function storePendingAuthState(stateObj) {
+    _pendingAuthFallback = stateObj;
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+        try {
+            await chrome.storage.session.set({ pendingAuthState: stateObj });
+        } catch (e) {}
+    }
+}
+
+async function readPendingAuthState() {
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+        try {
+            const res = await chrome.storage.session.get(['pendingAuthState']);
+            if (res?.pendingAuthState) return res.pendingAuthState;
+        } catch (e) {}
+    }
+    return _pendingAuthFallback;
+}
+
+async function clearPendingAuthState() {
+    _pendingAuthFallback = null;
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.remove) {
+        try {
+            await chrome.storage.session.remove(['pendingAuthState']);
+        } catch (e) {}
+    }
+}
+
+async function startRedirectLogin({ mode = 'interactive', tabId = null, webAppOriginOverride = '' } = {}) {
+    const cfg = _getSwAuthConfig();
+    const state = generateAuthNonce();
+    const extId = (typeof chrome !== 'undefined' && chrome.runtime?.id) ? chrome.runtime.id : (cfg.EXTENSION_ID || '');
+    const origin = (webAppOriginOverride || cfg.WEB_APP_ORIGIN || 'http://localhost:3000').replace(/\/+$/, '');
+    const path = cfg.AUTH_REDIRECT_PATH || '/auth/extension';
+    const qs = new URLSearchParams({ extId, state });
+    if (mode === 'silent') qs.set('mode', 'silent');
+    const authUrl = `${origin}${path}?${qs.toString()}`;
+
+    let returnTabId = tabId;
+    if (!returnTabId && typeof chrome !== 'undefined' && chrome.tabs?.query) {
+        try {
+            const tabs = await new Promise((r) => chrome.tabs.query({ active: true, currentWindow: true }, (t) => r(Array.isArray(t) ? t : [])));
+            if (tabs[0]?.id) returnTabId = tabs[0].id;
+        } catch (e) {}
+    }
+
+    const pendingRecord = {
+        pendingAuthState: state,
+        startedAt: Date.now(),
+        mode,
+        returnTabId: returnTabId || null,
+        authTabId: null
+    };
+    await storePendingAuthState(pendingRecord);
+
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+        try {
+            const created = await new Promise((resolve) => {
+                chrome.tabs.create({ url: authUrl, active: mode !== 'silent' }, (t) => resolve(t || null));
+            });
+            if (created?.id) {
+                pendingRecord.authTabId = created.id;
+                await storePendingAuthState(pendingRecord);
+            }
+        } catch (e) {}
+    }
+    return { success: true, state, url: authUrl, mode };
+}
+
+async function handleExternalClerkAuthComplete(request = {}, sender = {}) {
+    const cfg = _getSwAuthConfig();
+    const senderOrigin = sender?.origin || sender?.url || '';
+    if (!cfg.isAllowedWebOrigin(senderOrigin, cfg)) {
+        return { success: false, error: 'Unauthorized sender origin' };
+    }
+
+    const pending = await readPendingAuthState();
+    const expectedState = pending?.pendingAuthState || '';
+    const isFresh = Boolean(pending?.startedAt && (Date.now() - Number(pending.startedAt)) <= 10 * 60 * 1000);
+    if (!expectedState || !request.state || request.state !== expectedState || !isFresh) {
+        return { success: false, error: 'Invalid or expired auth state nonce' };
+    }
+    if (!request.token || !request.user?.id) {
+        return { success: false, error: 'Missing Clerk user or Neon JWT token' };
+    }
+
+    await clearPendingAuthState();
+
+    const authSession = {
+        user: {
+            id: String(request.user.id),
+            email: String(request.user.email || ''),
+            fullName: String(request.user.fullName || '')
+        },
+        token: String(request.token),
+        expiresAt: Number(request.expiresAt) || (Date.now() + 55000),
+        updatedAt: new Date().toISOString()
+    };
+
+    if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+        await new Promise((resolve) => {
+            chrome.storage.local.set({
+                authSession,
+                jobOrbitSession: { token: authSession.token, user: authSession.user, expiresAt: authSession.expiresAt }
+            }, resolve);
+        });
+    }
+
+    const closeTabId = sender?.tab?.id || pending?.authTabId;
+    if (closeTabId && typeof chrome !== 'undefined' && chrome.tabs?.remove) {
+        try {
+            const p = chrome.tabs.remove(closeTabId);
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) {}
+    }
+    if (pending?.mode !== 'silent' && pending?.returnTabId && typeof chrome !== 'undefined' && chrome.tabs?.update) {
+        try {
+            const p = chrome.tabs.update(pending.returnTabId, { active: true });
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) {}
+    }
+
+    while (_refreshWaiters.length > 0) {
+        const resolveWaiter = _refreshWaiters.shift();
+        try { resolveWaiter({ success: true, session: authSession }); } catch (e) {}
+    }
+
+    try {
+        chrome.runtime?.sendMessage?.({ type: 'AUTH_SESSION_UPDATED', session: authSession })?.catch?.(() => {});
+    } catch (e) {}
+
+    if (_swClerkNeonSync) {
+        void _swClerkNeonSync.pullLatestFromNeon({ session: authSession }).catch(() => {});
+    }
+    return { success: true, session: authSession };
+}
+
+async function requestTokenRefresh() {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        try {
+            const res = await new Promise((r) => chrome.storage.local.get(['authSession'], (d) => r(d || {})));
+            const sess = res?.authSession;
+            const cfg = _getSwAuthConfig();
+            if (sess?.token && Number(sess.expiresAt || 0) - Date.now() > (cfg.TOKEN_REFRESH_THRESHOLD_MS || 30000)) {
+                return { success: true, session: sess, cached: true };
+            }
+        } catch (e) {}
+    }
+
+    if (_inFlightTokenRefresh) return _inFlightTokenRefresh;
+
+    _inFlightTokenRefresh = (async () => {
+        try {
+            const waiter = new Promise((resolve) => {
+                const timer = setTimeout(async () => {
+                    const pending = await readPendingAuthState();
+                    if (pending?.mode === 'silent' && pending?.authTabId && typeof chrome !== 'undefined' && chrome.tabs?.remove) {
+                        try { chrome.tabs.remove(pending.authTabId)?.catch?.(() => {}); } catch (e) {}
+                    }
+                    await clearPendingAuthState();
+                    resolve({ success: false, offline: true, reason: 'refresh_timeout' });
+                }, 6000);
+                _refreshWaiters.push((result) => {
+                    clearTimeout(timer);
+                    resolve(result);
+                });
+            });
+            await startRedirectLogin({ mode: 'silent' });
+            return await waiter;
+        } finally {
+            _inFlightTokenRefresh = null;
+        }
+    })();
+
+    return _inFlightTokenRefresh;
+}
+
+async function handleSignOut() {
+    await clearPendingAuthState();
+    if (_swClerkNeonSync) {
+        await _swClerkNeonSync.clearUserScopedCache();
+    } else if (typeof chrome !== 'undefined' && chrome.storage?.local?.remove) {
+        await new Promise((resolve) => chrome.storage.local.remove(['authSession', 'jobOrbitSession', 'activePersona', 'autofillProfile', 'userProfile', 'qa_cache', 'ai_memory', 'appliedJobIds'], resolve));
+    }
+    try {
+        chrome.runtime?.sendMessage?.({ type: 'AUTH_SESSION_UPDATED', session: null })?.catch?.(() => {});
+    } catch (e) {}
+    return { success: true };
+}
 
 function normalizeSwHostname(urlOrHost = '') {
     let raw = String(urlOrHost || '').trim().toLowerCase();
@@ -279,6 +506,21 @@ try {
             }
             if (area === 'session' && typeof changes?.sidePanelPinned?.newValue === 'boolean') {
                 sidePanelPinned = changes.sidePanelPinned.newValue;
+            }
+            if (
+                area === 'local' &&
+                _swClerkNeonSync &&
+                !_swClerkNeonSync._isApplyingPull &&
+                (changes?.activePersona || changes?.autofillProfile || changes?.ai_memory || changes?.qa_cache)
+            ) {
+                _swClerkNeonSync.schedulePush(async () => {
+                    const data = await chrome.storage.local.get(['activePersona', 'autofillProfile', 'ai_memory']);
+                    const profile = Object.assign({}, data?.autofillProfile || {}, data?.activePersona || {});
+                    const answers = Array.isArray(data?.ai_memory)
+                        ? data.ai_memory.filter((m) => m && m.question && m.answer && m.user_confirmed !== false)
+                        : [];
+                    return { profile, answers };
+                }, 800);
             }
         });
     }
@@ -501,6 +743,13 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
         return true;
     }
 
+    if (request.type === 'CLERK_EXT_AUTH_COMPLETE') {
+        handleExternalClerkAuthComplete(request, sender)
+            .then((res) => sendResponse(res))
+            .catch((err) => sendResponse({ success: false, error: err?.message || 'Auth handoff failed' }));
+        return true;
+    }
+
     if (request.type === 'JOBORBIT_AUTH_RESPONSE') {
         console.log("[AUTH] Received callback payload:", request);
         console.log('[ServiceWorker] ✅ Processing Job Orbit auth response');
@@ -619,6 +868,40 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
         sendResponse({ success: true });
         return false;
+    }
+    if (request && request.type === 'START_REDIRECT_LOGIN') {
+        startRedirectLogin({
+            mode: request.mode || 'interactive',
+            tabId: request.tabId || sender?.tab?.id || null,
+            webAppOriginOverride: request.webAppOrigin || ''
+        }).then((res) => sendResponse(res)).catch((err) => sendResponse({ success: false, error: err?.message }));
+        return true;
+    }
+    if (request && request.type === 'REQUEST_TOKEN_REFRESH') {
+        requestTokenRefresh()
+            .then((res) => sendResponse(res))
+            .catch((err) => sendResponse({ success: false, error: err?.message }));
+        return true;
+    }
+    if (request && request.type === 'SIGN_OUT') {
+        handleSignOut()
+            .then((res) => sendResponse(res))
+            .catch((err) => sendResponse({ success: false, error: err?.message }));
+        return true;
+    }
+    if (request && request.type === 'GET_AUTH_SESSION') {
+        chrome.storage?.local?.get?.(['authSession'], (res) => {
+            sendResponse({ success: true, session: res?.authSession || null });
+        });
+        return true;
+    }
+    if (request && request.type === 'SYNC_NEON_NOW') {
+        (async () => {
+            if (!_swClerkNeonSync) return sendResponse({ success: false, reason: 'sync_unavailable' });
+            const pullRes = await _swClerkNeonSync.pullLatestFromNeon();
+            sendResponse(pullRes);
+        })().catch((err) => sendResponse({ success: false, error: err?.message }));
+        return true;
     }
     if (request && request.type === 'SET_SIDE_PANEL_PINNED') {
         sidePanelPinned = Boolean(request.pinned);
@@ -847,6 +1130,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 return true;
 
             case 'OPEN_SIDE_PANEL':
+            case 'START_REDIRECT_LOGIN':
+            case 'REQUEST_TOKEN_REFRESH':
+            case 'SIGN_OUT':
+            case 'GET_AUTH_SESSION':
+            case 'SYNC_NEON_NOW':
             case 'SET_SIDE_PANEL_PINNED':
             case 'GET_SIDE_PANEL_PINNED':
             case 'TAB_PORTAL_STATUS':
@@ -1986,6 +2274,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 if (typeof globalThis !== 'undefined') {
+    globalThis.__serviceWorkerAuthController = {
+        generateAuthNonce,
+        startRedirectLogin,
+        handleExternalClerkAuthComplete,
+        requestTokenRefresh,
+        handleSignOut,
+        storePendingAuthState,
+        readPendingAuthState,
+        clearPendingAuthState
+    };
     globalThis.__serviceWorkerSidePanelController = {
         normalizeSwHostname,
         classifyTabJobPortalFast,

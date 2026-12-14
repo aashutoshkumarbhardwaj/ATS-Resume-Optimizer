@@ -80,7 +80,10 @@ var ActionExecutor = (typeof window !== 'undefined' && window.ActionExecutor) ||
             (typeof require === 'function' ? require('./PageObserver.js') : null);
 
         if (action === 'scroll') {
-            if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
+            const gate = (typeof window !== 'undefined' && window.ExecutionGateController?.getShared) ? window.ExecutionGateController.getShared() : null;
+            if (gate && typeof gate.safeWindowScrollBy === 'function') {
+                gate.safeWindowScrollBy(params.deltaY || 400, { behavior: 'smooth' });
+            } else if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
                 window.scrollBy({ top: params.deltaY || 400, behavior: 'smooth' });
             }
             return { executed: true, verified: true, reason: 'Scrolled viewport' };

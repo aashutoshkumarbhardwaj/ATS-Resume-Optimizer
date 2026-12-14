@@ -28,6 +28,24 @@
             </div>
         </header>
 
+        <!-- Compact Clerk + Neon Cloud Sync Account Bar -->
+        <div id="accountAuthBar" class="account-auth-bar">
+            <div id="authSignedOutView" class="auth-bar-row">
+                <span class="auth-guest-label">Local Mode (Not synced)</span>
+                <button id="btnWebAccountSignIn" class="btn-auth-primary" type="button">Sign in with Web Account</button>
+            </div>
+            <div id="authSignedInView" class="auth-bar-row hidden">
+                <div class="auth-user-meta">
+                    <span id="authAccountName" class="auth-user-name">Signed in</span>
+                    <span id="authSyncStatusPill" class="badge-pill status-idle">Synced</span>
+                </div>
+                <div class="auth-bar-actions">
+                    <button id="btnOpenWebDashboard" class="btn-auth-link" type="button">Open Dashboard</button>
+                    <button id="btnWebAccountSignOut" class="btn-auth-secondary" type="button">Sign out</button>
+                </div>
+            </div>
+        </div>
+
         <!-- Navigation Tabs (Claude Minimal Horizontal Bar) -->
         <nav class="claude-nav">
             <button class="nav-tab active" data-tab="tab-agent">
@@ -953,6 +971,8 @@
     </div>
 
     <!-- Lightweight boot: heavy PDF/DOCX/Parser scripts are lazy-loaded on demand when opening Resume or uploading a file -->
+    <script src="../shared/authConfig.js" defer></script>
+    <script src="../shared/clerkNeonSync.js" defer></script>
     <script src="../contentScript/agent/UniversalFormScanner.js" defer></script>
     <script src="sidepanel.js" defer></script>
 </body>

@@ -131,21 +131,40 @@
             return true;
         }
 
-        smoothScrollIntoView(element, options = { behavior: 'smooth', block: 'center' }) {
-            if (!element || typeof element.scrollIntoView !== 'function') return;
-            try {
-                element.scrollIntoView(options);
-            } catch (e) {
-                try { element.scrollIntoView(); } catch (_) { }
+        _getGate() {
+            if (this.executionGate) return this.executionGate;
+            if (typeof window !== 'undefined' && window.ExecutionGateController?.getShared) {
+                return window.ExecutionGateController.getShared();
             }
+            return null;
+        }
+
+        smoothScrollIntoView(element, options = { behavior: 'smooth', block: 'nearest' }) {
+            if (!element || typeof element.scrollIntoView !== 'function') return false;
+            const gate = this._getGate();
+            if (gate && typeof gate.safeScrollIntoView === 'function') {
+                return gate.safeScrollIntoView(element, options);
+            }
+            try {
+                element.scrollIntoView({ behavior: options?.behavior || 'smooth', block: 'nearest', inline: 'nearest' });
+                return true;
+            } catch (e) {
+                try { element.scrollIntoView(); return true; } catch (_) { }
+            }
+            return false;
         }
 
         scrollJobDescriptionPartially(container) {
             if (!container) return;
+            const maxScroll = Math.max(200, (container.scrollHeight || 900) - (container.clientHeight || 400));
+            const fraction = 0.25 + Math.random() * 0.3;
+            const delta = Math.round(maxScroll * fraction);
+            const gate = this._getGate();
+            if (gate && typeof gate.safeScrollContainer === 'function') {
+                gate.safeScrollContainer(container, { top: delta, behavior: 'smooth' });
+                return;
+            }
             try {
-                const maxScroll = Math.max(200, (container.scrollHeight || 900) - (container.clientHeight || 400));
-                const fraction = 0.25 + Math.random() * 0.3;
-                const delta = Math.round(maxScroll * fraction);
                 if (typeof container.scrollTo === 'function') {
                     container.scrollTo({ top: delta, behavior: 'smooth' });
                 } else if (typeof container.scrollBy === 'function') {

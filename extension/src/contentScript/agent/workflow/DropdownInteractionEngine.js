@@ -614,6 +614,9 @@ var DropdownInteractionEngine = (typeof window !== 'undefined' && window.Dropdow
         if (!matched) {
             console.log(`[DropdownEngine] ⏭️ No matching option for "${candidateValue}" in custom dropdown "${fieldLabel}". Closing and skipping.`);
             popupState = await DropdownInteractionEngine.closePopup(element, popup);
+            if (typeof window !== 'undefined' && window.ExecutionGateController?.dismissExpandedWorkdayListboxes) {
+                window.ExecutionGateController.dismissExpandedWorkdayListboxes();
+            }
             record.status = 'skipped';
             this.processedFields.set(signature, record);
             this.logInteraction({ fieldLabel, type, optionsCount: options.length, selected: null, skipReason: 'no_matching_evidence', popupState });
@@ -624,7 +627,10 @@ var DropdownInteractionEngine = (typeof window !== 'undefined' && window.Dropdow
         console.log(`[DropdownEngine] 🎯 Selecting option: "${matched.text}" for "${fieldLabel}"...`);
         const optEl = matched.element;
         if (optEl) {
-            if (typeof optEl.scrollIntoView === 'function') {
+            const gate = typeof window !== 'undefined' ? window.ExecutionGateController?.getShared?.() : null;
+            if (gate && typeof gate.safeScrollIntoView === 'function') {
+                gate.safeScrollIntoView(optEl);
+            } else if (typeof optEl.scrollIntoView === 'function') {
                 optEl.scrollIntoView({ block: 'nearest' });
             }
             if (context.cursor && typeof context.cursor.moveTo === 'function') {
