@@ -115,7 +115,7 @@ function normalizeSwHostname(urlOrHost = '') {
     let raw = String(urlOrHost || '').trim().toLowerCase();
     if (!raw) return '';
     if (raw.includes('://')) {
-        try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) {}
+        try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) { }
     } else {
         raw = raw.split('/')[0].split(':')[0];
     }
@@ -212,8 +212,8 @@ function setSidePanelEnabledForTab(tabId, enabled) {
             ? { tabId, path: 'src/sidepanel/sidepanel.html', enabled: true }
             : { tabId, enabled: false };
         const p = chrome.sidePanel.setOptions(opts);
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-    } catch (e) {}
+        if (p && typeof p.catch === 'function') p.catch(() => { });
+    } catch (e) { }
 }
 
 function evaluateTabSidePanelContext(tabId, url = '') {
@@ -239,9 +239,9 @@ function evaluateTabSidePanelContext(tabId, url = '') {
                     hostname: ctx.hostname,
                     tabId
                 });
-                if (msgPromise && typeof msgPromise.catch === 'function') msgPromise.catch(() => {});
+                if (msgPromise && typeof msgPromise.catch === 'function') msgPromise.catch(() => { });
             }
-        } catch (e) {}
+        } catch (e) { }
         setSidePanelEnabledForTab(tabId, false);
         return { action: 'auto_closed_left_job_site', ctx };
     }
@@ -270,7 +270,7 @@ try {
     if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
         chrome.storage.session.get(['sidePanelPinned']).then((res) => {
             if (typeof res?.sidePanelPinned === 'boolean') sidePanelPinned = res.sidePanelPinned;
-        }).catch(() => {});
+        }).catch(() => { });
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         chrome.storage.onChanged.addListener((changes, area) => {
@@ -282,7 +282,7 @@ try {
             }
         });
     }
-} catch (e) {}
+} catch (e) { }
 
 // Enable opening the native Chrome side panel on action click (Claude in Chrome behavior)
 function configureSidePanelBehavior() {
@@ -451,7 +451,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup)
     chrome.runtime.onStartup.addListener(() => {
         configureSidePanelBehavior();
         if (typeof syncPendingApplications === 'function') {
-            try { syncPendingApplications(); } catch (e) {}
+            try { syncPendingApplications(); } catch (e) { }
         }
         setTimeout(() => { reinjectAllOpenTabs(); }, 500);
     });
@@ -470,7 +470,7 @@ if (typeof chrome !== 'undefined' && chrome.action && chrome.action.onClicked) {
             try {
                 if (tabId) {
                     chrome.sidePanel.open({ tabId }).catch((err) => {
-                        if (windowId) chrome.sidePanel.open({ windowId }).catch(() => {});
+                        if (windowId) chrome.sidePanel.open({ windowId }).catch(() => { });
                         else console.warn('[ServiceWorker] Fallback sidePanel.open note:', err);
                     });
                 } else if (windowId) {
@@ -494,34 +494,34 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
     console.log('[ServiceWorker] ⏬ Received external message:', request.type);
     console.log('[ServiceWorker] From URL:', sender.url);
     console.log('[ServiceWorker] Request data:', request);
-    
+
     if (request.type === 'PING') {
         console.log('[ServiceWorker] 🏓 External PING received');
         sendResponse({ success: true, pong: true, extensionId: chrome.runtime.id });
         return true;
     }
-    
+
     if (request.type === 'JOBORBIT_AUTH_RESPONSE') {
         console.log("[AUTH] Received callback payload:", request);
         console.log('[ServiceWorker] ✅ Processing Job Orbit auth response');
-        
+
         // Validate and extract token with robust fallbacks
         const token = (request.payload && request.payload.extensionToken) ||
-                      (request.payload && request.payload.token) ||
-                      (request.data && request.data.extensionToken) || 
-                      (request.data && request.data.token) || 
-                      request.token || 
-                      request.extensionToken;
-                      
+            (request.payload && request.payload.token) ||
+            (request.data && request.data.extensionToken) ||
+            (request.data && request.data.token) ||
+            request.token ||
+            request.extensionToken;
+
         if (!token) {
             console.error('[ServiceWorker] ❌ Missing token in response payload. Received:', JSON.stringify(request));
             sendResponse({ success: false, error: 'Missing token in payload' });
             return;
         }
-        
+
         const expiresIn = (request.payload && request.payload.expiresIn) || (request.data && request.data.expiresIn) || request.expiresIn || 86400;
         const user = (request.payload && request.payload.user) || (request.data && request.data.user) || request.user || null;
-        
+
         const authData = {
             extensionToken: token,
             expiresIn: expiresIn,
@@ -530,14 +530,14 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
             receivedAt: new Date().toISOString(),
             state: request.state || null
         };
-        
+
         console.log('[ServiceWorker] 💾 Storing auth data:', {
             token: authData.extensionToken.substring(0, 20) + '...',
             expiresAt: new Date(authData.expiresAt).toISOString(),
             user: authData.user?.email,
             receivedAt: authData.receivedAt
         });
-        
+
         (async () => {
             try {
                 console.log('[ServiceWorker] Calling SessionManager.createSession...');
@@ -547,16 +547,16 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
                     user: authData.user
                 });
                 console.log('[ServiceWorker] createSession returned:', result);
-                
+
                 if (result.success) {
                     console.log('[ServiceWorker] ✅ Session successfully created by SessionManager');
-                    
+
                     // Trigger sync of offline applications now that we have a token
                     syncOfflineApplications(authData.extensionToken);
-                    
+
                     // Trigger sync of profile from DB to local extension storage
                     syncProfileOnLogin(authData.extensionToken);
-                    
+
                     // Notify all windows/tabs that auth was successful
                     chrome.runtime.sendMessage({
                         type: 'EXTENSION_TOKEN_RECEIVED',
@@ -568,7 +568,7 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
                             console.log('[ServiceWorker] ✅ Popup notified of successful auth');
                         }
                     });
-                    
+
                     sendResponse({ success: true, user: authData.user });
                 } else {
                     console.error('[ServiceWorker] ❌ SessionManager failed:', result.error);
@@ -579,10 +579,10 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
                 sendResponse({ success: false, error: error.message });
             }
         })();
-        
+
         return true; // Keep channel open for async response
     }
-    
+
     // Handle other message types
     console.log('[ServiceWorker] Unknown message type:', request.type);
     sendResponse({ success: false, error: 'Unknown message type' });
@@ -605,13 +605,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     chrome.sidePanel.open({ tabId }).then(() => {
                         _swDebugTiming('sidePanel.open(tabId)', openStart);
                     }).catch((err) => {
-                        if (windowId) chrome.sidePanel.open({ windowId }).catch(() => {});
+                        if (windowId) chrome.sidePanel.open({ windowId }).catch(() => { });
                         else console.warn('[ServiceWorker] sidePanel.open note:', err?.message);
                     });
                 } else if (windowId) {
                     chrome.sidePanel.open({ windowId }).then(() => {
                         _swDebugTiming('sidePanel.open(windowId)', openStart);
-                    }).catch(() => {});
+                    }).catch(() => { });
                 }
             }
         } catch (err) {
@@ -623,8 +623,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request && request.type === 'SET_SIDE_PANEL_PINNED') {
         sidePanelPinned = Boolean(request.pinned);
         try {
-            chrome.storage?.session?.set?.({ sidePanelPinned })?.catch?.(() => {});
-        } catch (e) {}
+            chrome.storage?.session?.set?.({ sidePanelPinned })?.catch?.(() => { });
+        } catch (e) { }
         if (sidePanelPinned && (request.tabId || lastActiveTab)) {
             setSidePanelEnabledForTab(request.tabId || lastActiveTab, true);
         }
@@ -656,16 +656,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.type === 'JOBORBIT_AUTH_RESPONSE') {
         console.log("JOBORBIT_AUTH_RESPONSE RECEIVED (Internal)");
         console.log('[ServiceWorker] ⏬ Received internal message from:', sender.tab?.url);
-        
-        const token = (request.data && request.data.extensionToken) || 
-                      (request.data && request.data.token) || 
-                      request.token || 
-                      request.extensionToken;
-                      
+
+        const token = (request.data && request.data.extensionToken) ||
+            (request.data && request.data.token) ||
+            request.token ||
+            request.extensionToken;
+
         if (token) {
             const expiresIn = (request.data && request.data.expiresIn) || request.expiresIn || 86400;
             const user = (request.data && request.data.user) || request.user || null;
-            
+
             const authData = {
                 extensionToken: token,
                 expiresIn: expiresIn,
@@ -674,7 +674,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 receivedAt: new Date().toISOString(),
                 state: request.state || null
             };
-            
+
             (async () => {
                 try {
                     console.log('[ServiceWorker] Calling SessionManager.createSession (Internal)...');
@@ -683,13 +683,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                         expiresIn: authData.expiresIn,
                         user: authData.user
                     });
-                    
+
                     if (result.success) {
                         console.log('[ServiceWorker] ✅ Internal: Session successfully created by SessionManager');
-                        
+
                         // Immediately sync any pending applications to database
                         syncPendingApplications();
-                        
+
                         // Notify all windows/tabs that auth was successful
                         chrome.runtime.sendMessage({
                             type: 'EXTENSION_TOKEN_RECEIVED',
@@ -701,7 +701,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                                 console.log('[ServiceWorker] ✅ Popup notified of successful auth');
                             }
                         });
-                        
+
                         sendResponse({ success: true, stored: true });
                     } else {
                         console.error('[ServiceWorker] ❌ Internal: SessionManager failed:', result.error);
@@ -716,7 +716,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             console.error('[ServiceWorker] ❌ Internal: Missing token in response payload');
             sendResponse({ success: false, error: 'Missing token in payload' });
         }
-        
+
         return true;
     }
 });
@@ -725,7 +725,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 chrome.tabs.onActivated.addListener((activeInfo) => {
     if (lastActiveTab !== activeInfo.tabId) {
         lastActiveTab = activeInfo.tabId;
-        
+
         // Notify popup that tab switched
         chrome.runtime.sendMessage({
             type: 'TAB_SWITCHED'
@@ -738,7 +738,7 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
             void chrome.runtime?.lastError;
             if (tab?.id) scheduleTabSidePanelEvaluation(tab.id, tab.url || '');
         });
-    } catch (e) {}
+    } catch (e) { }
 });
 
 if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved) {
@@ -756,27 +756,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             case 'PING':
                 sendResponse({ success: true, pong: true });
                 return true;
-                
+
             case 'PROCESS_FILE':
                 processFile(request.payload, sendResponse);
                 return true;
-            
+
             case 'PARSE_RESUME':
                 parseResume(request.payload, sendResponse);
                 return true;
-            
+
             case 'ANALYZE_RESUME':
                 analyzeResume(request.payload, sendResponse);
                 return true;
-            
+
             case 'OPTIMIZE_RESUME':
                 optimizeResume(request.payload, sendResponse);
                 return true;
-            
+
             case 'GENERATE_DOCUMENT':
                 generateDocument(request.payload, sendResponse);
                 return true;
-            
+
             case 'JOB_DETECTED':
                 if (sender?.tab?.id) {
                     const jUrl = sender.tab.url || request.payload?.url || '';
@@ -791,19 +791,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 }
                 handleJobDetected(request.payload, sendResponse);
                 return false;
-            
+
             case 'GET_AUTOFILL_PROFILE':
                 getAutofillProfile(sendResponse);
                 return true;
-            
+
             case 'SAVE_AUTOFILL_PROFILE':
                 saveAutofillProfile(request.payload, sendResponse);
                 return true;
-            
+
             case 'SAVE_APPLICATION_RECORD':
                 saveApplicationRecord(request.payload, sendResponse);
                 return true;
-            
+
             case 'TRACK_MANUAL_APPLICATION':
                 const source = request.payload.source || 'Direct Website';
                 saveApplicationRecord({
@@ -827,25 +827,25 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 chrome.tabs.query({}, (tabs) => {
                     if (tabs) {
                         tabs.forEach(t => {
-                            chrome.tabs.sendMessage(t.id, { type: 'AGENT_SESSION_STOP' }).catch(() => {});
+                            chrome.tabs.sendMessage(t.id, { type: 'AGENT_SESSION_STOP' }).catch(() => { });
                         });
                     }
                 });
                 sendResponse({ success: true });
                 return true;
-            
+
             case 'GET_APPLICATION_HISTORY':
                 getApplicationHistory(sendResponse);
                 return true;
-            
+
             case 'CLEAR_APPLICATION_HISTORY':
                 clearApplicationHistory(sendResponse);
                 return true;
-            
+
             case 'GET_AUTH_STATUS':
                 getAuthStatus(sendResponse);
                 return true;
-            
+
             case 'OPEN_SIDE_PANEL':
             case 'SET_SIDE_PANEL_PINNED':
             case 'GET_SIDE_PANEL_PINNED':
@@ -887,29 +887,29 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 async function processFile(payload, sendResponse) {
     try {
         console.log('[Background] Processing file...');
-        
+
         if (!payload || !payload.buffer) {
             throw new Error('Invalid payload: missing buffer');
         }
-        
+
         const { buffer, fileName, fileSize } = payload;
         const uint8Array = new Uint8Array(buffer);
         const blob = new Blob([uint8Array]);
-        
+
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 30000);
-        
+
         const formData = new FormData();
         formData.append('file', blob, fileName);
-        
+
         const response = await fetch(`${CONFIG.API_BASE_URL}/documents/upload`, {
             method: 'POST',
             body: formData,
             signal: controller.signal
         });
-        
+
         clearTimeout(timeout);
-        
+
         if (!response.ok) {
             // Safe JSON parsing - try text first
             let errorData;
@@ -921,24 +921,24 @@ async function processFile(payload, sendResponse) {
             }
             throw new Error(errorData.error || 'Upload failed');
         }
-        
+
         // Safe JSON parsing for success response
         const data = await response.json().catch((error) => {
             console.error('[Background] Failed to parse response JSON:', error);
             throw new Error('Invalid server response format');
         });
-        
+
         sendResponse({ success: true, data });
     } catch (error) {
         console.error('[Background] File processing error:', error);
-        
+
         let errorMessage = error.message;
         if (error.name === 'AbortError') {
             errorMessage = 'Upload timed out';
         } else if (error.message.includes('Failed to fetch')) {
             errorMessage = 'Cannot connect to server at ' + CONFIG.API_BASE_URL;
         }
-        
+
         sendResponse({ success: false, error: errorMessage });
     }
 }
@@ -949,23 +949,23 @@ async function processFile(payload, sendResponse) {
 async function parseResume(payload, sendResponse) {
     try {
         console.log('[Background] Parsing resume...');
-        
+
         if (!payload || !payload.resumeText) {
             throw new Error('Missing required field: resumeText');
         }
 
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 30000);
-        
+
         const response = await fetch(`${CONFIG.API_BASE_URL}/resume/parse`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
             signal: controller.signal
         });
-        
+
         clearTimeout(timeout);
-        
+
         if (!response.ok) {
             // Safe JSON parsing - try text first
             let errorData;
@@ -977,22 +977,22 @@ async function parseResume(payload, sendResponse) {
             }
             throw new Error(errorData.error || 'Parse failed');
         }
-        
+
         // Safe JSON parsing for success response
         const data = await response.json().catch((error) => {
             console.error('[Background] Failed to parse response JSON:', error);
             throw new Error('Invalid server response format');
         });
-        
+
         sendResponse({ success: true, data: data.parsedData });
     } catch (error) {
         console.error('[Background] Parse error:', error);
-        
+
         let errorMessage = error.message;
         if (error.name === 'AbortError') {
             errorMessage = 'Parse request timed out';
         }
-        
+
         sendResponse({ success: false, error: errorMessage });
     }
 }
@@ -1003,7 +1003,7 @@ async function parseResume(payload, sendResponse) {
 async function optimizeResume(payload, sendResponse) {
     try {
         console.log('[Background] Optimizing resume...');
-        
+
         if (!payload || !payload.resumeText || !payload.jobDescription) {
             throw new Error('Missing required fields');
         }
@@ -1019,7 +1019,7 @@ async function optimizeResume(payload, sendResponse) {
         });
 
         clearTimeout(timeout);
-        
+
         if (!response.ok) {
             // Safe JSON parsing - try text first
             let errorData;
@@ -1031,22 +1031,22 @@ async function optimizeResume(payload, sendResponse) {
             }
             throw new Error(errorData.error || 'Optimization failed');
         }
-        
+
         // Safe JSON parsing for success response
         const data = await response.json().catch((error) => {
             console.error('[Background] Failed to parse response JSON:', error);
             throw new Error('Invalid server response format');
         });
-        
+
         sendResponse({ success: true, data });
     } catch (error) {
         console.error('[Background] Optimization error:', error);
-        
+
         let errorMessage = error.message;
         if (error.name === 'AbortError') {
             errorMessage = 'Optimization request timed out';
         }
-        
+
         sendResponse({ success: false, error: errorMessage });
     }
 }
@@ -1057,7 +1057,7 @@ async function optimizeResume(payload, sendResponse) {
 async function generateDocument(payload, sendResponse) {
     try {
         console.log('[Background] Generating document...');
-        
+
         if (!payload) {
             throw new Error('Invalid payload');
         }
@@ -1073,7 +1073,7 @@ async function generateDocument(payload, sendResponse) {
         });
 
         clearTimeout(timeout);
-        
+
         if (!response.ok) {
             // Safe JSON parsing - try text first
             let errorData;
@@ -1085,17 +1085,17 @@ async function generateDocument(payload, sendResponse) {
             }
             throw new Error(errorData.error || 'Generation failed');
         }
-        
+
         const blob = await response.blob();
         sendResponse({ success: true, blob: await blob.arrayBuffer() });
     } catch (error) {
         console.error('[Background] Generation error:', error);
-        
+
         let errorMessage = error.message;
         if (error.name === 'AbortError') {
             errorMessage = 'Document generation timed out';
         }
-        
+
         sendResponse({ success: false, error: errorMessage });
     }
 }
@@ -1105,15 +1105,15 @@ async function generateDocument(payload, sendResponse) {
  */
 function handleJobDetected(payload, sendResponse) {
     console.log('[Background] Job detected:', payload);
-    
+
     chrome.storage.local.set({
         currentJob: payload,
         jobDetectedAt: Date.now()
     });
-    
+
     chrome.action.setBadgeText({ text: '1' });
     chrome.action.setBadgeBackgroundColor({ color: '#667eea' });
-    
+
     sendResponse({ success: true });
 }
 
@@ -1147,7 +1147,7 @@ function getAutofillProfile(sendResponse) {
 function saveAutofillProfile(payload, sendResponse) {
     chrome.storage.sync.set({ autofillProfile: payload }, async () => {
         sendResponse({ success: true });
-        
+
         // Push updates to cloud if logged in
         if (ModuleAvailability.tokenVerifier && ModuleAvailability.dataSyncManager) {
             try {
@@ -1169,7 +1169,7 @@ function saveAutofillProfile(payload, sendResponse) {
 function saveApplicationRecord(payload, sendResponse) {
     chrome.storage.local.get(['applicationHistory'], async (result) => {
         const history = result.applicationHistory || [];
-        
+
         const record = {
             id: Date.now(),
             timestamp: new Date().toISOString(),
@@ -1177,17 +1177,17 @@ function saveApplicationRecord(payload, sendResponse) {
             synced: false,
             ...payload
         };
-        
+
         history.push(record);
-        
+
         // Keep only last 100 applications
         if (history.length > 100) {
             history.shift();
         }
-        
+
         chrome.storage.local.set({ applicationHistory: history }, async () => {
             sendResponse({ success: true, record });
-            
+
             // Try to sync with Job Orbit if modules are available
             if (ModuleAvailability.tokenVerifier && ModuleAvailability.dataSyncManager) {
                 try {
@@ -1196,11 +1196,11 @@ function saveApplicationRecord(payload, sendResponse) {
                         const syncResult = await DataSyncManager.syncNewApplication(token, record);
                         if (syncResult && syncResult.success) {
                             console.log('[ServiceWorker] 📤 Successfully synced application to Job Orbit');
-                            
+
                             // Update local history to mark as synced
                             chrome.storage.local.get(['applicationHistory'], (updateResult) => {
                                 const currentHistory = updateResult.applicationHistory || [];
-                                const updatedHistory = currentHistory.map(app => 
+                                const updatedHistory = currentHistory.map(app =>
                                     app.id === record.id ? { ...app, synced: true } : app
                                 );
                                 chrome.storage.local.set({ applicationHistory: updatedHistory });
@@ -1223,10 +1223,10 @@ async function syncPendingApplications() {
         const history = result.applicationHistory || [];
         const session = result.jobOrbitSession;
         const auth = result.jobOrbitAuth;
-        
+
         const token = session?.extensionToken || auth?.extensionToken;
         if (!token) return;
-        
+
         // Try to get userId from session, or decode from token
         let userId = session?.user?.id || auth?.user?.id;
         if (!userId) {
@@ -1235,33 +1235,33 @@ async function syncPendingApplications() {
                 const fixed = payloadB64.replace(/-/g, '+').replace(/_/g, '/');
                 const decoded = JSON.parse(decodeURIComponent(atob(fixed).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')));
                 userId = decoded.sub;
-            } catch(e) {
+            } catch (e) {
                 console.error('[ServiceWorker] Failed to decode userId from token:', e.message);
             }
         }
-        
+
         if (!userId) {
             console.warn('[ServiceWorker] Cannot sync: no userId found');
             return;
         }
-        
+
         let updated = false;
-        
+
         for (let i = 0; i < history.length; i++) {
             if (!history[i].synced) {
                 try {
                     // Supabase REST API config (Public Publishable key for browser extensions)
                     const supabaseUrl = 'https://dsbkjkwefszqqzukgdtk.supabase.co/rest/v1/jobs';
                     const publishableKey = 'sb_publishable_KbTCR-8BEKmM3AZYDGauhg_A3i41bVt';
-                    
+
                     let isSupabaseJwt = false;
                     if (token && typeof token === 'string' && token.split('.').length === 3) {
                         try {
                             const p = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
                             if (p.iss && p.iss.includes('supabase')) isSupabaseJwt = true;
-                        } catch (e) {}
+                        } catch (e) { }
                     }
-                    
+
                     const reqHeaders = {
                         'apikey': publishableKey,
                         'Content-Type': 'application/json',
@@ -1351,26 +1351,26 @@ chrome.alarms.onAlarm.addListener((alarm) => {
  */
 async function syncOfflineApplications(token) {
     if (!ModuleAvailability.dataSyncManager || !token) return;
-    
+
     chrome.storage.local.get(['applicationHistory'], async (result) => {
         const history = result.applicationHistory || [];
         const unsyncedApps = history.filter(app => !app.synced);
-        
+
         if (unsyncedApps.length === 0) {
             console.log('[ServiceWorker] ✨ No offline applications to sync');
             return;
         }
-        
+
         console.log(`[ServiceWorker] 🔄 Attempting to sync ${unsyncedApps.length} offline applications...`);
         let updatedHistory = [...history];
-        
+
         for (const app of unsyncedApps) {
             try {
                 const syncResult = await DataSyncManager.syncNewApplication(token, app);
                 if (syncResult && syncResult.success) {
                     console.log(`[ServiceWorker] ✅ Synced offline app: ${app.job_title}`);
                     // Mark as synced
-                    updatedHistory = updatedHistory.map(item => 
+                    updatedHistory = updatedHistory.map(item =>
                         item.id === app.id ? { ...item, synced: true } : item
                     );
                 }
@@ -1378,7 +1378,7 @@ async function syncOfflineApplications(token) {
                 console.error(`[ServiceWorker] ❌ Failed to sync app ${app.id}:`, err.message);
             }
         }
-        
+
         chrome.storage.local.set({ applicationHistory: updatedHistory });
     });
 }
@@ -1392,18 +1392,18 @@ async function syncProfileOnLogin(token) {
     try {
         console.log('[ServiceWorker] 📥 Fetching remote profile to sync with local...');
         const profileResult = await DataSyncManager.syncProfile(token);
-        
+
         if (profileResult && profileResult.success && profileResult.data) {
             const remoteProfileExtFormat = DataSyncManager.mapBackendToExtensionProfile(profileResult.data);
-            
+
             // Get local profile
             chrome.storage.sync.get(['autofillProfile'], (result) => {
                 const localProfile = result.autofillProfile || {};
-                
+
                 // Merge logic: Prioritize local non-empty fields over remote fields
                 // This ensures if the user filled out the extension offline, it's not lost
                 const mergedProfile = { ...remoteProfileExtFormat };
-                
+
                 Object.keys(localProfile).forEach(key => {
                     if (key === 'customFields') {
                         mergedProfile.customFields = { ...mergedProfile.customFields, ...localProfile.customFields };
@@ -1411,10 +1411,10 @@ async function syncProfileOnLogin(token) {
                         mergedProfile[key] = localProfile[key];
                     }
                 });
-                
+
                 chrome.storage.sync.set({ autofillProfile: mergedProfile }, () => {
                     console.log('[ServiceWorker] ✅ Local profile synchronized with database');
-                    
+
                     // Also push the merged profile back up to ensure DB matches local additions
                     DataSyncManager.syncUpdateProfile(token, mergedProfile);
                 });
@@ -1451,7 +1451,7 @@ function getAuthStatus(sendResponse) {
     // Get current user from storage
     chrome.storage.local.get(['jobOrbitSession'], (localResult) => {
         const session = localResult.jobOrbitSession;
-        
+
         if (session && session.user) {
             // User is logged in
             sendResponse({ success: true, user: session.user, isLoggedIn: true });
@@ -1540,7 +1540,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             const url = new URL(changeInfo.url);
             const token = url.searchParams.get('ext_token');
             const expiresIn = parseInt(url.searchParams.get('ext_expires') || '86400');
-            
+
             if (token) {
                 console.log('[ServiceWorker] ✅ Token found in URL, creating session...');
                 SessionManager.createSession({
@@ -1550,7 +1550,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
                 }).then(result => {
                     if (result.success) {
                         console.log('[ServiceWorker] ✅ Session successfully saved from URL!');
-                        
+
                         // Notify all windows/tabs that auth was successful
                         chrome.runtime.sendMessage({
                             type: 'EXTENSION_TOKEN_RECEIVED',
@@ -1565,7 +1565,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
                         });
 
                         // Try to close the auth tab
-                        chrome.tabs.remove(tabId).catch(() => {});
+                        chrome.tabs.remove(tabId).catch(() => { });
                     } else {
                         console.error('[ServiceWorker] ❌ Failed to save session:', result.error);
                     }
@@ -1583,23 +1583,23 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 async function analyzeResume(payload, sendResponse) {
     try {
         console.log('[Background] Analyzing resume...');
-        
+
         if (!payload || !payload.resumeText || !payload.jobDescription) {
             throw new Error('Missing required fields: resumeText and jobDescription');
         }
 
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 60000); // 60s for LLM
-        
+
         const response = await fetch(`${CONFIG.API_BASE_URL}/analysis/analyze`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
             signal: controller.signal
         });
-        
+
         clearTimeout(timeout);
-        
+
         if (!response.ok) {
             let errorData;
             try {
@@ -1610,21 +1610,21 @@ async function analyzeResume(payload, sendResponse) {
             }
             throw new Error(errorData.error || 'Analyze failed');
         }
-        
+
         const data = await response.json().catch((error) => {
             console.error('[Background] Failed to parse response JSON:', error);
             throw new Error('Invalid server response format');
         });
-        
+
         sendResponse({ success: true, data });
     } catch (error) {
         console.error('[Background] Analyze error:', error);
-        
+
         let errorMessage = error.message;
         if (error.name === 'AbortError') {
             errorMessage = 'Analyze request timed out';
         }
-        
+
         sendResponse({ success: false, error: errorMessage });
     }
 }
@@ -1839,9 +1839,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         };
         try {
             if (chrome.storage?.session?.set) {
-                chrome.storage.session.set({ jobOrbitAgentState: sessionSnapshot }).catch?.(() => {});
+                chrome.storage.session.set({ jobOrbitAgentState: sessionSnapshot }).catch?.(() => { });
             }
-        } catch (e) {}
+        } catch (e) { }
 
         const explicitTabId = request.tabId || sender?.tab?.id;
         const dispatchToTab = (tabId) => {

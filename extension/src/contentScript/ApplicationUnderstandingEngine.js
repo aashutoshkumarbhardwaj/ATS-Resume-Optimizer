@@ -212,7 +212,7 @@ class ApplicationUnderstandingEngine {
             try {
                 element.setAttribute('data-agent-uid', uid);
                 if (!element.getAttribute('data-agent-id')) element.setAttribute('data-agent-id', uid);
-            } catch (e) {}
+            } catch (e) { }
         }
         const fieldData = {
             element,

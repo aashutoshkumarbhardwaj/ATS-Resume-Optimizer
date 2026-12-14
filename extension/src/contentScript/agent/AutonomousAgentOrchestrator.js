@@ -4862,7 +4862,7 @@ class AutonomousAgentOrchestrator {
         let raw = String(hostOrUrl || '').trim().toLowerCase();
         if (!raw) return '';
         if (raw.includes('://')) {
-            try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) {}
+            try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) { }
         } else {
             raw = raw.split('/')[0].split(':')[0];
         }
@@ -4966,7 +4966,7 @@ class AutonomousAgentOrchestrator {
                     if (doc.querySelector(sel)) {
                         return { isJobPortal: true, portalName: name, reason: 'ats_dom_marker' };
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
         }
 

@@ -411,7 +411,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!manual && now - _lastScanAt < 450) return;
 
         if (_scanAbortController) {
-            try { _scanAbortController.abort(); } catch (e) {}
+            try { _scanAbortController.abort(); } catch (e) { }
         }
         const localAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
         _scanAbortController = localAbort;
@@ -685,8 +685,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
                 try {
                     const p = chrome.runtime.sendMessage({ type: 'SET_SIDE_PANEL_PINNED', pinned: isSidePanelPinned });
-                    if (p && typeof p.catch === 'function') p.catch(() => {});
-                } catch (e) {}
+                    if (p && typeof p.catch === 'function') p.catch(() => { });
+                } catch (e) { }
             }
         });
     }
@@ -694,7 +694,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function performAutoCloseCleanup(reason = 'auto_close', opts = { shouldCloseWindow: true }) {
         try {
             if (_scanAbortController) _scanAbortController.abort();
-        } catch (e) {}
+        } catch (e) { }
         clearTimeout(_scanRetryTimer);
         clearTimeout(profileAutoSaveTimer);
         stopEtaTimer();
@@ -713,13 +713,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     activePersona: payload,
                     profile: payload
                 });
-            } catch (e) {}
+            } catch (e) { }
         }
 
         if (opts && opts.shouldCloseWindow !== false && typeof window !== 'undefined' && typeof window.close === 'function') {
             try {
                 window.close();
-            } catch (e) {}
+            } catch (e) { }
         }
     }
 
@@ -798,7 +798,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         let raw = String(urlOrHost || '').trim().toLowerCase();
         if (!raw) return '';
         if (raw.includes('://')) {
-            try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) {}
+            try { raw = new URL(raw).hostname.toLowerCase(); } catch (e) { }
         } else {
             raw = raw.split('/')[0].split(':')[0];
         }
@@ -874,7 +874,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (res?.focusAutofillSettings) {
                 focusAutofillSettings = normalizeFocusSettingsObj(res.focusAutofillSettings);
             }
-        } catch (e) {}
+        } catch (e) { }
         renderFocusAutofillControls();
     }
 
@@ -883,7 +883,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         renderFocusAutofillControls();
         try {
             await chrome.storage.local.set({ focusAutofillSettings });
-        } catch (e) {}
+        } catch (e) { }
         const tab = await getActiveTab();
         if (tab?.id) {
             chrome.tabs.sendMessage(tab.id, { type: 'SET_FOCUS_AUTOFILL_SETTINGS', settings: focusAutofillSettings }, (resp) => {
@@ -2630,7 +2630,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     btnRemoveResume?.classList.remove('hidden');
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     function loadLinkedInQueueSettings() {
@@ -2827,7 +2827,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             renderFocusAutofillControls();
             _spDebugTiming('loadLightweightBootState', bootT0, Object.keys(lightData || {}));
-        } catch (e) {}
+        } catch (e) { }
     }
 
     await loadLightweightBootState();

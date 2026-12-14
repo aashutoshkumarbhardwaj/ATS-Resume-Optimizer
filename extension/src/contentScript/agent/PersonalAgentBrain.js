@@ -9,7 +9,7 @@ function getFreeLLMClientClass() {
     if (typeof window !== 'undefined' && window.FreeLLMClient) return window.FreeLLMClient;
     if (typeof FreeLLMClient !== 'undefined') return FreeLLMClient;
     if (typeof require !== 'undefined') {
-        try { return require('./FreeLLMClient.js'); } catch (e) {}
+        try { return require('./FreeLLMClient.js'); } catch (e) { }
     }
     return null;
 }
@@ -18,7 +18,7 @@ function getUserContextGraphEngineClass() {
     if (typeof window !== 'undefined' && window.UserContextGraphEngine) return window.UserContextGraphEngine;
     if (typeof UserContextGraphEngine !== 'undefined') return UserContextGraphEngine;
     if (typeof require !== 'undefined') {
-        try { return require('./UserContextGraphEngine.js'); } catch (e) {}
+        try { return require('./UserContextGraphEngine.js'); } catch (e) { }
     }
     return null;
 }
@@ -27,7 +27,7 @@ function getSmartAnswerEngine() {
     if (typeof window !== 'undefined' && window.SmartAnswerEngine) return window.SmartAnswerEngine;
     if (typeof SmartAnswerEngine !== 'undefined') return SmartAnswerEngine;
     if (typeof require !== 'undefined') {
-        try { return require('../../utils/smartAnswerEngine.js'); } catch (e) {}
+        try { return require('../../utils/smartAnswerEngine.js'); } catch (e) { }
     }
     return null;
 }
@@ -41,7 +41,7 @@ function getUniversalScannerHelpers() {
         };
     }
     if (typeof require !== 'undefined') {
-        try { return require('./UniversalFormScanner.js'); } catch (e) {}
+        try { return require('./UniversalFormScanner.js'); } catch (e) { }
     }
     return null;
 }
@@ -50,7 +50,7 @@ function getFieldClassifierClass() {
     if (typeof window !== 'undefined' && window.FieldClassifier) return window.FieldClassifier;
     if (typeof FieldClassifier !== 'undefined') return FieldClassifier;
     if (typeof require !== 'undefined') {
-        try { return require('../ApplicationUnderstandingEngine.js').FieldClassifier; } catch (e) {}
+        try { return require('../ApplicationUnderstandingEngine.js').FieldClassifier; } catch (e) { }
     }
     return null;
 }
@@ -213,7 +213,7 @@ class PersonalAgentBrain {
                 if (mutatedStorage && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === 'function') {
                     try {
                         chrome.storage.local.set(dirtyPatch);
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             }
 
@@ -242,12 +242,12 @@ class PersonalAgentBrain {
                 user_confirmed: Boolean(activePersonaProfile?.user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed || userModelProfile?.user_confirmed || sessionProfile?.user_confirmed),
                 gender_user_confirmed: Boolean(activePersonaProfile?.gender_user_confirmed || autoProfile?.gender_user_confirmed || dbProfile?.gender_user_confirmed || userModelProfile?.gender_user_confirmed || activePersonaProfile?.user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
                 age_user_confirmed: Boolean(activePersonaProfile?.age_user_confirmed || autoProfile?.age_user_confirmed || dbProfile?.age_user_confirmed || userModelProfile?.age_user_confirmed || activePersonaProfile?.user_confirmed || autoProfile?.user_confirmed || dbProfile?.user_confirmed),
-                
+
                 // Contact
                 email: pickVal('email', 'userEmail', 'user_email', 'contact_email'),
                 phone: pickVal('phone', 'phoneNumber', 'phone_number', 'mobile', 'mobileNumber', 'mobile_number', 'contact', 'contactNumber', 'contact_number', 'mobilePhone', 'cellPhone', 'cell_phone', 'tel'),
                 country_code: pickVal('country_code', 'countryCode', 'dial_code', 'dialCode', 'phone_country_code'),
-                
+
                 // Location
                 location: pickVal('location', 'presentLocation', 'present_location', 'currentLocation', 'current_location', 'city', 'currentCity', 'current_city', 'Present Location', 'Current City'),
                 city: pickVal('city', 'currentCity', 'current_city', 'location', 'presentLocation', 'present_location', 'currentLocation', 'current_location', 'Present Location', 'Current City'),
@@ -256,14 +256,14 @@ class PersonalAgentBrain {
                 zip: pickVal('zip', 'postal_code', 'postalCode', 'pinCode', 'pincode', 'zipCode'),
                 street_address: pickVal('street_address', 'address', 'addressLine1', 'address_line1', 'street'),
                 address_line2: pickVal('address_line2', 'addressLine2', 'apt', 'suite', 'unit', 'building'),
-                
+
                 // Online Presence & Portfolio
                 linkedin: pickVal('linkedin', 'linkedIn', 'linkedinUrl', 'linkedin_url', 'LinkedIn Profile'),
                 github: pickVal('github', 'gitHub', 'githubUrl', 'github_url', 'githubProfile', 'github_profile', 'GitHub Profile'),
                 portfolio: pickVal('portfolio', 'website', 'personalWebsite', 'portfolioUrl', 'portfolio_link', 'websiteUrl', 'website_url'),
                 twitter: pickVal('twitter', 'twitterUrl', 'twitter_url', 'xUrl', 'x_url', 'x'),
                 resume_url: pickVal('resume_url', 'resume_link', 'resumeUrl', 'default_resume') || pickVal('portfolio', 'linkedin', 'github'),
-                
+
                 // Professional Background
                 current_title: pickVal('current_title', 'currentJobTitle', 'jobTitle', 'title', 'role', 'current_role'),
                 current_company: pickVal('current_company', 'currentCompany', 'company', 'employer'),
@@ -274,14 +274,14 @@ class PersonalAgentBrain {
                 hourly_rate: pickVal('hourly_rate', 'hourlyRate', 'target_hourly'),
                 willing_to_relocate: pickVal('willing_to_relocate', 'willingToRelocate', 'relocate') || 'Yes',
                 skills: pickVal('skills', 'skill_list', 'technicalSkills'),
-                
+
                 // Education
                 degree: pickVal('degree', 'highest_degree', 'education', 'highestEducation', 'qualification'),
                 branch: pickVal('branch', 'major', 'specialization'),
                 university: pickVal('university', 'college', 'school', 'institution'),
                 graduation_year: pickVal('graduation_year', 'graduationYear', 'gradYear'),
                 gpa: pickVal('gpa', 'cgpa'),
-                
+
                 // Legal & Work Auth
                 work_authorization: pickVal('work_authorization', 'workAuthorization', 'authorized_to_work', 'visaStatus') || 'Yes',
                 require_sponsorship: pickVal('require_sponsorship', 'sponsorshipRequired', 'requireSponsorship') || 'No',
@@ -342,18 +342,18 @@ class PersonalAgentBrain {
             }
 
             // Extract Resume Data
-            this.resumeData = localData.parsedResume || 
-                              localData.resumeData ||
-                              syncStore.resumes?.[0] || 
-                              session.cachedResumes?.[0] || 
-                              localData.uploadedResume || 
-                              localData.resume || {};
+            this.resumeData = localData.parsedResume ||
+                localData.resumeData ||
+                syncStore.resumes?.[0] ||
+                session.cachedResumes?.[0] ||
+                localData.uploadedResume ||
+                localData.resume || {};
 
             // Extract Plain Resume Text
-            this.resumeText = localData.resume_text || 
-                             this.resumeData.content || 
-                             this.resumeData.rawText || 
-                             localData.default_resume || '';
+            this.resumeText = localData.resume_text ||
+                this.resumeData.content ||
+                this.resumeData.rawText ||
+                localData.default_resume || '';
 
             // Augment missing profile fields from resume if available
             if (!this.profile.skills && Array.isArray(this.resumeData.skills) && this.resumeData.skills.length > 0) {
@@ -1504,7 +1504,7 @@ Exact replacement value:`;
                         keys.forEach(k => { delete qaCache[k]; });
                         chrome.storage.local.set({ ai_memory: this.aiMemory, qa_cache: qaCache });
                     });
-                } catch (e) {}
+                } catch (e) { }
             }
         }
     }
@@ -1711,8 +1711,8 @@ Exact replacement value:`;
             q.match(/(?:do\s+you\s+(?:hold|have|possess)\s+(?:an?\s+)?|are\s+you\s+(?:a\s+)?certified\s+(?:in|on|with)?\s*)([a-z0-9+#.\-/\s]{2,45}?(?:certification|certificate|license|certified)[a-z0-9+#.\-/\s]{0,20}|[a-z0-9+#.\-/\s]{2,30}?\s+(?:certification|certificate|license))/i);
         const toolQMatch = !/^\s*(?:how|why|describe|explain|tell)\b/i.test(q) &&
             (q.match(/(?:have\s+you\s+(?:ever\s+)?used|experience\s+(?:with|in|using)|familiar(?:ity)?\s+with|worked\s+with|proficient\s+(?:in|with)|do\s+you\s+know|have\s+you\s+worked\s+on)\s+([a-z0-9+#.\-/\s]{2,35}?)(?:\?|$|,|\bor\b|\band\b)/i) ||
-             q.match(/do\s+you\s+have\s+([a-z0-9+#.\-/\s]{2,25}?)\s+experience\b/i) ||
-             certQMatch);
+                q.match(/do\s+you\s+have\s+([a-z0-9+#.\-/\s]{2,25}?)\s+experience\b/i) ||
+                certQMatch);
         if (toolQMatch && toolQMatch[1]) {
             const targetTool = toolQMatch[1].trim().toLowerCase();
             if (targetTool.length >= 2) {
@@ -2390,7 +2390,7 @@ Candidate Knowledge Base:
             return p.current_company || null;
         }
         const isNonPersonName = /first|last|middle|company|school|university|college|institution|employer|project|manager|referrer|reference|subsidiary|parent|user|file|org|sur|preferred|nick/i.test(cleanLabel) ||
-                                /company|university|college|project|employer/i.test(placeholder);
+            /company|university|college|project|employer/i.test(placeholder);
         if (
             intent === 'full_name' ||
             /full\s*name|candidate\s*name|applicant\s*name|your\s*name|legal\s*name/i.test(cleanLabel) ||
@@ -2409,8 +2409,8 @@ Candidate Knowledge Base:
         if (
             intent === 'country' ||
             (/\bcountry(?:\s*[\/\-]?\s*region)?\b|\bnationality\b/i.test(cleanLabel) &&
-             !/\b(code|dial(?:ing)?|prefix|isd|calling|phone|mobile|tel)\b/i.test(cleanLabel) &&
-             inputType !== 'tel')
+                !/\b(code|dial(?:ing)?|prefix|isd|calling|phone|mobile|tel)\b/i.test(cleanLabel) &&
+                inputType !== 'tel')
         ) {
             return p.country || null;
         }

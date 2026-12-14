@@ -414,7 +414,7 @@ class UniversalFormScanner {
                 const s = window.getComputedStyle(el);
                 if (s && (s.display === 'none' || s.visibility === 'hidden')) return false;
                 if (s && s.opacity === '0' && !isNativeChoice) return false;
-            } catch (e) {}
+            } catch (e) { }
         }
         return true;
     }
@@ -654,9 +654,9 @@ class UniversalFormScanner {
                     if (frameDoc && !visited.has(frameDoc)) {
                         this._collectDeep(frameDoc, selector, out, visited, depth + 1);
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
-        } catch (e) {}
+        } catch (e) { }
         return out;
     }
 
@@ -713,7 +713,7 @@ class UniversalFormScanner {
             try {
                 el.setAttribute('data-agent-uid', uid);
                 if (!el.getAttribute('data-agent-id')) el.setAttribute('data-agent-id', uid);
-            } catch (e) {}
+            } catch (e) { }
         }
 
         const isCombobox = this.isSearchableCombobox(el);
@@ -808,7 +808,7 @@ class UniversalFormScanner {
         if (!root) return [];
 
         if (this._activeScanAbort) {
-            try { this._activeScanAbort.abort(); } catch (e) {}
+            try { this._activeScanAbort.abort(); } catch (e) { }
         }
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         this._activeScanAbort = controller;

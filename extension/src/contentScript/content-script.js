@@ -4481,9 +4481,9 @@
                         __csBridge.safeSendMessage({ type: 'TAB_PORTAL_STATUS', isJobPortal: true, portalName: info.portalName || '', url: href });
                     } else if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
                         const p = chrome.runtime.sendMessage({ type: 'TAB_PORTAL_STATUS', isJobPortal: true, portalName: info.portalName || '', url: href });
-                        if (p && typeof p.catch === 'function') p.catch(() => {});
+                        if (p && typeof p.catch === 'function') p.catch(() => { });
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
             return info;
         };
@@ -4558,7 +4558,7 @@
                                 orch.showUrlQuickSwitchPill(ctrl, desc, links, ctrl.value || '');
                             }
                         }
-                    } catch (e) {}
+                    } catch (e) { }
                 }
                 return;
             }
@@ -4575,7 +4575,7 @@
                         allowAskUser: false
                     });
                     if (res?.stats?.filled > 0) {
-                        try { animateFilledField(ctrl); } catch (e) {}
+                        try { animateFilledField(ctrl); } catch (e) { }
                     }
                 } catch (e) {
                     // Non-blocking: never interrupt normal page typing/browsing
@@ -4604,7 +4604,7 @@
                 chrome.storage.local.get(['focusAutofillSettings'], (res) => {
                     if (res?.focusAutofillSettings) applySettings(res.focusAutofillSettings);
                 });
-            } catch (e) {}
+            } catch (e) { }
         }
 
         // Sync live settings and profile edits from Side Panel without page reload
@@ -4622,11 +4622,11 @@
                 chrome.storage.onChanged.addListener(onStorageChanged);
                 if (__csBridge) {
                     __csBridge.registerCleanup(() => {
-                        try { focusOrchestrator?.dismissUrlQuickSwitchPill?.(); } catch (e) {}
-                        try { chrome.storage?.onChanged?.removeListener?.(onStorageChanged); } catch (e) {}
+                        try { focusOrchestrator?.dismissUrlQuickSwitchPill?.(); } catch (e) { }
+                        try { chrome.storage?.onChanged?.removeListener?.(onStorageChanged); } catch (e) { }
                     });
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
 
         // Attach passive capture listeners (zero preventDefault / zero stopPropagation)
